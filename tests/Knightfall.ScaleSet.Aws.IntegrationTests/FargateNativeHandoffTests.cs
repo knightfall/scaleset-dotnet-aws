@@ -32,6 +32,40 @@ public sealed class FargateNativeHandoffTests
     private const long FirstJob = 511;
     private const long SecondJob = 512;
 
+    [Fact]
+    public async Task CancelingAQueuedFargateLaunchPassLeavesTheSharedSlotOwnedByItsHolder()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var aws = await FargateNativeFixture.CreateAsync(token);
+        var owner = await aws.StartOwnerAsync(token);
+        var runtime = aws.Configuration;
+        var profile = Assert.Single(runtime.Profiles);
+        var catalog = Assert.IsType<CatalogProfile>(await aws.Store.ReadCatalogProfileAsync(aws.Profile, token));
+        Assert.Equal(CatalogProfileState.Active, catalog.State);
+        var approved = new Dictionary<string, FargateContainerApproval>(StringComparer.Ordinal) { [profile.Id] = FargateNativeFixture.Approval };
+        var evidence = new FargateRuntimeEvidence(approved.ToFrozenDictionary(StringComparer.Ordinal), null);
+        using var quota = new FargateQuotaReader(runtime.Aws, evidence, null, aws.Clock);
+        using var launchGate = new SemaphoreSlim(0, 1);
+        var backend = new FargateRunnerBackend(runtime, profile, aws.Profile, aws.Inspector, evidence, quota, launchGate,
+            [aws.Profile], new ConcurrentDictionary<string, FargateInventorySnapshot>(StringComparer.Ordinal), aws.Store,
+            aws.Journal, aws.Dispatcher, aws.Clock, FargateNativeFixture.Timing);
+        var authority = new ActiveControllerAuthority(owner, aws.Clock.Proof());
+        using var pass = CancellationTokenSource.CreateLinkedTokenSource(token);
+
+        var queued = backend.ReconcileLaunchesAsync(authority, catalog, allowPreparedLaunches: true, allowNewLaunch: true,
+            CancellationToken.None, pass.Token);
+        Assert.False(queued.IsCompleted);
+        await pass.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queued.WaitAsync(TimeSpan.FromSeconds(5), token));
+
+        Assert.Equal(0, launchGate.CurrentCount);
+        launchGate.Release();
+        await backend.ReconcileLaunchesAsync(authority, catalog, allowPreparedLaunches: true, allowNewLaunch: false,
+            CancellationToken.None, token);
+        Assert.Equal(1, launchGate.CurrentCount);
+        Assert.DoesNotContain(aws.Wire.Requests, call => call.Operation == "RunTask");
+    }
+
     [Theory]
     [InlineData(true, null, false)]
     [InlineData(false, null, false)]
@@ -106,8 +140,9 @@ public sealed class FargateNativeHandoffTests
         var catalog = Assert.IsType<CatalogProfile>(await aws.Store.ReadCatalogProfileAsync(aws.Profile, token));
         var approved = new Dictionary<string, FargateContainerApproval>(StringComparer.Ordinal) { [profile.Id] = FargateNativeFixture.Approval };
         var evidence = new FargateRuntimeEvidence(approved.ToFrozenDictionary(StringComparer.Ordinal), null);
-        var quota = new FargateQuotaReader(runtime.Aws, evidence, null, aws.Clock);
-        var backend = new FargateRunnerBackend(runtime, profile, aws.Profile, aws.Inspector, evidence, quota,
+        using var quota = new FargateQuotaReader(runtime.Aws, evidence, null, aws.Clock);
+        using var launchGate = new SemaphoreSlim(1);
+        var backend = new FargateRunnerBackend(runtime, profile, aws.Profile, aws.Inspector, evidence, quota, launchGate,
             [aws.Profile], new ConcurrentDictionary<string, FargateInventorySnapshot>(StringComparer.Ordinal), aws.Store,
             aws.Journal, aws.Dispatcher, aws.Clock, FargateNativeFixture.Timing);
         var inventory = await backend.ReadAsync(owner, token);

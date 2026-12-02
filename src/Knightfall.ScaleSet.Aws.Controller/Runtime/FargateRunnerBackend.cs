@@ -15,7 +15,7 @@ namespace Knightfall.ScaleSet.Aws.Controller.Runtime;
 
 internal sealed class FargateRunnerBackend(
     RuntimeConfiguration configuration, RunnerProfile profile, LifecycleProfile key, FargateProfileInspector inspector,
-    FargateRuntimeEvidence evidence, FargateQuotaReader quota, IReadOnlyCollection<LifecycleProfile> deploymentProfiles,
+    FargateRuntimeEvidence evidence, FargateQuotaReader quota, SemaphoreSlim launchGate, IReadOnlyCollection<LifecycleProfile> deploymentProfiles,
     ConcurrentDictionary<string, FargateInventorySnapshot> deploymentInventory,
     DynamoDbLifecycleStore store, DynamoDbEffectJournal journal, DynamoDbEffectDispatcher dispatcher,
     TimeProvider clock, EffectDispatcherTiming timing, ControllerRuntimeLog? log = null) : IRunnerBackend
@@ -89,6 +89,24 @@ internal sealed class FargateRunnerBackend(
             return;
         }
 
+        // Launch evidence includes reservations from other profiles in this deployment. Keep the
+        // reservation read and journaled dispatch serial across Fargate profiles.
+        await launchGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await ReconcileLaunchesUnderGateAsync(authority, catalog, allowNewLaunch, replay, ownershipLost, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            launchGate.Release();
+        }
+    }
+
+    private async Task ReconcileLaunchesUnderGateAsync(ActiveControllerAuthority authority, CatalogProfile catalog, bool allowNewLaunch,
+        IFargateReplayEffectProvider replay, CancellationToken ownershipLost, CancellationToken cancellationToken)
+    {
         ActiveEffectCursor? cursor = null;
         do
         {

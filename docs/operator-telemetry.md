@@ -184,6 +184,10 @@ least three actual metric export intervals and tune the others to the target's
 normal load and GitHub poll times. Compare counts as reset-aware counter
 increases or rates. Filter histograms by operation before computing percentiles.
 
+Each profile retries on its own schedule. The controller allows up to four
+concurrent passes and a single pass per profile. Fargate profiles share a
+quota refresh and serialize launch decisions that use deployment-wide capacity.
+
 
 For example, select readiness and capacity with the following logical joins.
 Let `E` be the configured export interval.
