@@ -20,6 +20,7 @@ namespace Knightfall.ScaleSet.Aws.Controller.Runtime;
 internal static class ActiveControllerRuntime
 {
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(5);
+    private const int MaximumConcurrentProfilePasses = 4;
     private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan LeaseDuration = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan ProfilePassBudget = TimeSpan.FromSeconds(20);
@@ -63,8 +64,9 @@ internal static class ActiveControllerRuntime
             ? new FargateProfileInspector(ecs, iam, new FargateNetworkReader(clients.Ec2Network()), clock) : null;
         var fargateEvidence = fargateInspector is null ? null : FargateRuntimeEvidence.Load(configuration,
             Environment.GetEnvironmentVariable(FargateRuntimeEvidence.EnvironmentVariable));
-        var fargateQuota = fargateEvidence is null ? null : new FargateQuotaReader(configuration.Aws, fargateEvidence,
+        using var fargateQuota = fargateEvidence is null ? null : new FargateQuotaReader(configuration.Aws, fargateEvidence,
             fargateEvidence.QuotaSource is null ? null : clients.S3(), clock);
+        using var fargateLaunchGate = new SemaphoreSlim(1);
         var fargateInventory = new ConcurrentDictionary<string, FargateInventorySnapshot>(StringComparer.Ordinal);
         var backends = new Dictionary<LifecycleProfile, IRunnerBackend>();
         foreach (var profile in configured)
@@ -80,7 +82,7 @@ internal static class ActiveControllerRuntime
             else
             {
                 backends.Add(key, new FargateRunnerBackend(configuration, profile, key, fargateInspector!, fargateEvidence!,
-                    fargateQuota!, fargateKeys, fargateInventory, store, journal, dispatcher, clock, EffectTiming, log));
+                    fargateQuota!, fargateLaunchGate, fargateKeys, fargateInventory, store, journal, dispatcher, clock, EffectTiming, log));
             }
         }
 
@@ -273,43 +275,91 @@ internal static class ActiveControllerRuntime
             ? queuePump.RunFargateAsync(ecsUrl, owner, eventStop.Token) : Task.CompletedTask;
         try
         {
-            while (owner.ReadAuthority() is { } authority && !cancellationToken.IsCancellationRequested)
-            {
-                metrics.SetOwnership(authority.Lease, authority.Clock, EffectTiming.WriteReserve);
-                foreach (var profile in profiles)
-                {
-                    using var timeout = new CancellationTokenSource(ProfilePassBudget, clock);
-                    using var pass = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
-                    using var activity = ControllerRuntimeLog.StartAttempt("reconcile");
-                    profile.TelemetryIdentity?.SetTags(activity);
-                    bool ready;
-                    try
-                    {
-                        ready = await profile.ReconcileAsync(pass.Token).ConfigureAwait(false);
-                        activity?.SetTag("outcome", ready ? "success" : "deferred");
-                    }
-                    catch (Exception error) when (IsServiceOutage(error) || error is GitHubOperationException or GitHubSecretLoadException)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        string reason = error switch
-                        {
-                            GitHubOperationException or GitHubSecretLoadException => "github_unavailable",
-                            OperationCanceledException or TimeoutException => "timeout",
-                            _ => "unavailable",
-                        };
-                        activity?.SetTag("outcome", "unavailable").SetTag("reason", reason);
-                        log.Write(LogLevel.Warning, "reconcile", "unavailable", reason, profile.TelemetryIdentity, throttle: true);
-                        ready = false;
-                    }
-                    health.Observe(profile.Key.ProfileId, ready);
-                }
-                await Task.Delay(RetryInterval, clock, cancellationToken).ConfigureAwait(false);
-            }
+            await RunProfileLoopsAsync(profiles, ReconcileProfileAsync, RetryInterval, clock, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             await eventStop.CancelAsync().ConfigureAwait(false);
             await JoinCancelledAsync(Task.WhenAll(ec2, fargate), CancellationToken.None).ConfigureAwait(false);
+        }
+
+        async Task<bool> ReconcileProfileAsync(ControllerProfileReconciler profile, CancellationToken token)
+        {
+            if (owner.ReadAuthority() is not { } authority)
+            {
+                return false;
+            }
+
+            metrics.SetOwnership(authority.Lease, authority.Clock, EffectTiming.WriteReserve);
+            using var timeout = new CancellationTokenSource(ProfilePassBudget, clock);
+            using var pass = CancellationTokenSource.CreateLinkedTokenSource(token, timeout.Token);
+            using var activity = ControllerRuntimeLog.StartAttempt("reconcile");
+            profile.TelemetryIdentity?.SetTags(activity);
+            bool ready;
+            try
+            {
+                ready = await profile.ReconcileAsync(pass.Token).ConfigureAwait(false);
+                activity?.SetTag("outcome", ready ? "success" : "deferred");
+            }
+            catch (Exception error) when (IsServiceOutage(error) || error is GitHubOperationException or GitHubSecretLoadException)
+            {
+                token.ThrowIfCancellationRequested();
+                string reason = error switch
+                {
+                    GitHubOperationException or GitHubSecretLoadException => "github_unavailable",
+                    OperationCanceledException or TimeoutException => "timeout",
+                    _ => "unavailable",
+                };
+                activity?.SetTag("outcome", "unavailable").SetTag("reason", reason);
+                log.Write(LogLevel.Warning, "reconcile", "unavailable", reason, profile.TelemetryIdentity, throttle: true);
+                ready = false;
+            }
+            health.Observe(profile.Key.ProfileId, ready);
+            return true;
+        }
+    }
+
+    internal static async Task RunProfileLoopsAsync<T>(IReadOnlyList<T> profiles, Func<T, CancellationToken, Task<bool>> reconcile,
+        TimeSpan interval, TimeProvider clock, CancellationToken cancellationToken)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var passes = new SemaphoreSlim(MaximumConcurrentProfilePasses);
+        await Task.WhenAll(profiles.Select(RunAsync)).ConfigureAwait(false);
+
+        async Task RunAsync(T profile)
+        {
+            var token = stop.Token;
+            try
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    bool keepRunning;
+                    await passes.WaitAsync(token).ConfigureAwait(false);
+                    try
+                    {
+                        token.ThrowIfCancellationRequested();
+                        keepRunning = await reconcile(profile, token).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        passes.Release();
+                    }
+                    if (!keepRunning)
+                    {
+                        await stop.CancelAsync().ConfigureAwait(false);
+                        return;
+                    }
+                    await Task.Delay(interval, clock, token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+            }
+            catch
+            {
+                await stop.CancelAsync().ConfigureAwait(false);
+                throw;
+            }
         }
     }
 

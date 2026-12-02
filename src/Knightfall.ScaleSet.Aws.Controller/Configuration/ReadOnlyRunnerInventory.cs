@@ -48,7 +48,7 @@ internal static class ReadOnlyRunnerInventory
         if (evidence is not null)
         {
             var inspector = new FargateProfileInspector(clients.Ecs(), clients.Iam(), new FargateNetworkReader(clients.Ec2Network()), clock);
-            var quota = new FargateQuotaReader(configuration.Aws, evidence,
+            using var quota = new FargateQuotaReader(configuration.Aws, evidence,
                 evidence.QuotaSource is null ? null : clients.S3(), clock);
             foreach (var profile in fargate)
             {

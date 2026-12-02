@@ -7,13 +7,14 @@ using Knightfall.ScaleSet.Aws.Providers.Fargate;
 
 namespace Knightfall.ScaleSet.Aws.Controller.Configuration;
 
-/// <summary>Shares one quota refresh across profiles reconciled serially in a deployment.</summary>
+/// <summary>Shares one quota refresh across profiles in a deployment.</summary>
 internal sealed class FargateQuotaReader(
-    AwsEnvironment aws, FargateRuntimeEvidence evidence, IAmazonS3? s3, TimeProvider clock)
+    AwsEnvironment aws, FargateRuntimeEvidence evidence, IAmazonS3? s3, TimeProvider clock) : IDisposable
 {
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ReadBudget = TimeSpan.FromSeconds(3);
     private const int MaximumBytes = 4096;
+    private readonly SemaphoreSlim _refreshGate = new(1);
     private FargateQuotaEvidence? _latest;
     private FargateQuotaEvidence? _current;
     private DateTimeOffset? _lastAttempt;
@@ -26,19 +27,30 @@ internal sealed class FargateQuotaReader(
             return Current(evidence.Quota);
         }
 
-        var now = clock.GetUtcNow();
-        if (_lastAttempt is not { } last || now < last || now - last >= RefreshInterval)
+        await _refreshGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            _current = null;
-            var sample = Current(await ReadObjectAsync(source, cancellationToken).ConfigureAwait(false));
-            _lastAttempt = clock.GetUtcNow();
-            if (sample is not null && (_latest is null || sample.ObservedAt > _latest.ObservedAt || sample == _latest))
+            cancellationToken.ThrowIfCancellationRequested();
+            var now = clock.GetUtcNow();
+            if (_lastAttempt is not { } last || now < last || now - last >= RefreshInterval)
             {
-                _current = _latest = sample;
+                _current = null;
+                var sample = Current(await ReadObjectAsync(source, cancellationToken).ConfigureAwait(false));
+                _lastAttempt = clock.GetUtcNow();
+                if (sample is not null && (_latest is null || sample.ObservedAt > _latest.ObservedAt || sample == _latest))
+                {
+                    _current = _latest = sample;
+                }
             }
+            return Current(_current);
         }
-        return Current(_current);
+        finally
+        {
+            _refreshGate.Release();
+        }
     }
+
+    public void Dispose() => _refreshGate.Dispose();
 
     private FargateQuotaEvidence? Current(FargateQuotaEvidence? sample) =>
         sample?.IsCurrentFor(aws.Account, aws.Region, clock.GetUtcNow()) == true ? sample : null;
