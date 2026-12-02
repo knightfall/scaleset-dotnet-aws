@@ -142,9 +142,15 @@ public sealed partial class MixedControllerIntegrationTests(ITestOutputHelper ou
             request.Path.EndsWith("/acquirejobs", StringComparison.Ordinal));
 
         await WaitForFargateInventoryPassesAsync(fixture, token);
+        ExecutorInventorySnapshot? retained = null;
+        await WaitAsync(async () =>
+        {
+            retained = await fixture.Store.ReadExecutorInventoryAsync(warm.Binding.Profile, token);
+            return retained.IsConsistent;
+        }, "consistent inventory for the retained warm runner", token);
+
         Assert.Equal(2, fixture.Cloud.Calls.Count(call => call is { Service: "ecs", Operation: "RunTask" }));
-        var retained = await fixture.Store.ReadExecutorInventoryAsync(warm.Binding.Profile, token);
-        Assert.Equal(warm.Binding, Assert.Single(retained.Executors).Binding);
+        Assert.Equal(warm.Binding, Assert.Single(retained!.Executors).Binding);
 
         async Task OfferAndWaitForAckAsync(GitHubSimulator github, params long[] requests)
         {
