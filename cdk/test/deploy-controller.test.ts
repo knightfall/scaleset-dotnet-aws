@@ -97,6 +97,7 @@ function fixture({
   deniedAfter = false,
   stackMissing = false,
   unknownStack = false,
+  legacyHello = false,
   wrongTable = false,
   wrongBody = false,
   changedVersion = false,
@@ -270,6 +271,7 @@ function fixture({
       const deployedResult = complete && !keepRollback ? proposed : deployed;
       const outputs = {
         DeploymentIdentity: environment,
+        ...(legacyHello ? {} : { FargateHelloProtocol: "iam-api-stream-v1" }),
         TrackingTableName: wrongTable ? "some-other-table" : table,
         RuntimeConfigUri: `s3://prior-assets/runtime/${deployedResult.sha256}.json`,
         RuntimeConfigVersionId: version,
@@ -462,6 +464,15 @@ function fixture({
   }
   return { run, steps, changeSetNames, operatorRemovesEmptyReview };
 }
+
+test("an active deployment cannot lose a legacy Fargate endpoint in place", () => {
+  const cloud = fixture({ legacyHello: true });
+  assert.throws(
+    () => deployController({ compiled: candidate, generation: "2" }, cloud.run),
+    /drain and retire legacy runners/u,
+  );
+  assert.deepEqual(cloud.steps, ["identity", "stack", "source"]);
+});
 
 test("checks exact current and candidate bytes before preparation and again before exact execution", () => {
   const cloud = fixture();

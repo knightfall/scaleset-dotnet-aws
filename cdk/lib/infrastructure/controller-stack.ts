@@ -36,6 +36,7 @@ import {
   trackingTableName,
 } from "./deployment-input.ts";
 import type { ControllerDeploymentEnvironment } from "./deployment-input.ts";
+import { fargateHelloProtocol } from "./fargate-hello.ts";
 import { validateFargatePreflight } from "./fargate-preflight.ts";
 import { managedTableTag } from "./imported-table.ts";
 import { helloIngress } from "./hello-ingress.ts";
@@ -104,8 +105,13 @@ export class ControllerInfrastructure extends Stack {
     const supportsHelloIngress = awsPartition(spec.aws.region) === "aws";
     if (active && enabled.length > 0 && !supportsHelloIngress) {
       throw new Error(
-        "Active runner HELLO requires Lambda Function URLs, which are unavailable in this AWS partition.",
+        "Active runner HELLO requires a supported commercial AWS Region.",
       );
+    }
+    if (supportsHelloIngress && fargateProfiles(enabled).length > 0) {
+      new CfnOutput(this, "FargateHelloProtocol", {
+        value: fargateHelloProtocol,
+      });
     }
     const selected = active || inspect ? enabled : [];
     const ec2 = ec2Profiles(selected);
@@ -376,6 +382,7 @@ export class ControllerInfrastructure extends Stack {
         id,
         this.trackingTable,
         role,
+        provisioner.type,
         active
           ? Math.min(capacity.maxRunners, maximumHelloConcurrencyPerRole)
           : 0,

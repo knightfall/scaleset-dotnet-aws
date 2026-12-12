@@ -177,6 +177,7 @@ function deployment(
               assert.equal(option("--stack-name"), stackName);
               const outputs = {
                 DeploymentIdentity: deploymentIdentity(prior.runtime),
+                FargateHelloProtocol: "iam-api-stream-v1",
                 TrackingTableName: trackingTableName(prior.runtime),
                 RuntimeConfigUri: `s3://fixture-assets/runtime/${completed ? candidate.sha256 : prior.sha256}.json`,
                 RuntimeConfigVersionId: version,
@@ -356,10 +357,12 @@ function assertUnchangedEc2AndHost(before: Template, after: Template) {
     },
   ]);
   assert.deepEqual(hostFence(after), hostFence(before));
-  assert.deepEqual(
-    after.findResources("AWS::DynamoDB::Table"),
-    before.findResources("AWS::DynamoDB::Table"),
-  );
+  const tracking = (template: Template) =>
+    template.findResources("AWS::DynamoDB::Table", {
+      Properties: { StreamSpecification: Match.absent() },
+    });
+  assert.equal(Object.keys(tracking(before)).length, 1);
+  assert.deepEqual(tracking(after), tracking(before));
   for (const type of ["AWS::ECS::Service", "AWS::ECS::TaskDefinition"]) {
     const resources = resourceNames(before, type);
     assert.equal(resources.length, 1);
@@ -487,13 +490,8 @@ function assertFargate(template: Template, ...profiles: RunnerProfile[]) {
             },
           }),
           Match.objectLike({
-            Action: "lambda:InvokeFunctionUrl",
+            Action: "execute-api:Invoke",
             Effect: "Allow",
-            Condition: {
-              StringEquals: {
-                "lambda:FunctionUrlAuthType": "AWS_IAM",
-              },
-            },
           }),
         ]),
       },

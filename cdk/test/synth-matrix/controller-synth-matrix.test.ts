@@ -410,8 +410,13 @@ function verifyTemplate(
   ]) {
     template.resourceCountIs(`AWS::EC2::${kind}`, 0);
   }
+  const inboxes = active ? fgt.length : 0;
+  template.resourceCountIs(
+    "AWS::DynamoDB::Table",
+    inboxes + Number(spec.tracking.table.type === "create"),
+  );
+  template.resourceCountIs("AWS::Lambda::EventSourceMapping", inboxes);
   if (spec.tracking.table.type === "create") {
-    template.resourceCountIs("AWS::DynamoDB::Table", 1);
     template.hasResource("AWS::DynamoDB::Table", {
       DeletionPolicy: "Retain",
       UpdateReplacePolicy: "Retain",
@@ -425,7 +430,11 @@ function verifyTemplate(
       },
     });
   } else {
-    template.resourceCountIs("AWS::DynamoDB::Table", 0);
+    template.resourcePropertiesCountIs(
+      "AWS::DynamoDB::Table",
+      { StreamSpecification: Match.absent() },
+      0,
+    );
   }
 
   const outputs = template.findOutputs("*");
@@ -658,7 +667,14 @@ function verifyObservationQueuePolicy(
 function tableArn(template: Template, spec: Spec) {
   return spec.tracking.table.type === "import"
     ? `arn:aws:dynamodb:${region}:${account}:table/${spec.tracking.table.name}`
-    : { "Fn::GetAtt": [template.getResourceId("AWS::DynamoDB::Table"), "Arn"] };
+    : {
+        "Fn::GetAtt": [
+          template.getResourceId("AWS::DynamoDB::Table", {
+            Properties: { StreamSpecification: Match.absent() },
+          }),
+          "Arn",
+        ],
+      };
 }
 
 function verifyTaskRole(
@@ -1050,28 +1066,95 @@ function verifyBootstrapPolicies(
     const statements = policy.Properties.PolicyDocument
       .Statement as Statement[];
     const allowed = statements.filter(({ Effect }) => Effect === "Allow");
-    assert.deepEqual(
-      new Set(allowed.flatMap(({ Action }) => Action)),
-      new Set([
-        "dynamodb:DeleteItem",
+    const provisioner = selected.find(
+      ({ provisioner }) =>
+        provisioner.bootstrapRoleArn.split("/").at(-1) === role,
+    )!.provisioner;
+    const actions = new Set(allowed.flatMap(({ Action }) => Action));
+    if (provisioner.type === "fargate") {
+      assert.deepEqual(
+        actions,
+        new Set(["dynamodb:DeleteItem", "execute-api:Invoke"]),
+      );
+      const api = template.getResourceId("AWS::ApiGateway::RestApi", {
+        Properties: {
+          Policy: {
+            Statement: Match.arrayWith([
+              Match.objectLike({
+                Effect: "Deny",
+                Principal: { AWS: "*" },
+                Action: "execute-api:Invoke",
+                Resource: "execute-api:/*",
+                Condition: {
+                  ArnNotEquals: {
+                    "aws:PrincipalArn": provisioner.bootstrapRoleArn,
+                  },
+                },
+              }),
+            ]),
+          },
+        },
+      });
+      verifyGrants(
+        allowed,
+        "execute-api:Invoke",
+        scope([
+          {
+            "Fn::Join": [
+              "",
+              [
+                "arn:",
+                { Ref: "AWS::Partition" },
+                `:execute-api:${region}:${account}:`,
+                { Ref: api },
+                "/v1/POST/hello",
+              ],
+            ],
+          },
+        ]),
+      );
+      const denyInvoke = statements.find(
+        ({ Effect, Action }) =>
+          Effect === "Deny" && Action.includes("lambda:InvokeFunction"),
+      );
+      assert.deepEqual(denyInvoke?.Resource, [
+        brokerArn,
+        { "Fn::Join": ["", [brokerArn, ":*"]] },
+      ]);
+      template.hasResourceProperties("AWS::ApiGateway::Method", {
+        RestApiId: { Ref: api },
+        HttpMethod: "POST",
+        AuthorizationType: "AWS_IAM",
+        Integration: {
+          Type: "AWS",
+          PassthroughBehavior: "NEVER",
+          Uri: Match.anyValue(),
+        },
+      });
+    } else {
+      assert.deepEqual(
+        new Set(allowed.flatMap(({ Action }) => Action)),
+        new Set([
+          "dynamodb:DeleteItem",
+          "lambda:InvokeFunctionUrl",
+          "lambda:InvokeFunction",
+        ]),
+      );
+      verifyGrants(
+        allowed,
         "lambda:InvokeFunctionUrl",
+        scope([brokerArn], {
+          StringEquals: { "lambda:FunctionUrlAuthType": "AWS_IAM" },
+        }),
+      );
+      verifyGrants(
+        allowed,
         "lambda:InvokeFunction",
-      ]),
-    );
-    verifyGrants(
-      allowed,
-      "lambda:InvokeFunctionUrl",
-      scope([brokerArn], {
-        StringEquals: { "lambda:FunctionUrlAuthType": "AWS_IAM" },
-      }),
-    );
-    verifyGrants(
-      allowed,
-      "lambda:InvokeFunction",
-      scope([brokerArn], {
-        Bool: { "lambda:InvokedViaFunctionUrl": "true" },
-      }),
-    );
+        scope([brokerArn], {
+          Bool: { "lambda:InvokedViaFunctionUrl": "true" },
+        }),
+      );
+    }
     verifyGrants(
       allowed,
       "dynamodb:DeleteItem",

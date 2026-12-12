@@ -6,6 +6,7 @@ using Amazon;
 using Amazon.DynamoDBv2;
 using Amazon.Runtime;
 using Amazon.SecurityToken;
+using Knightfall.ScaleSet.Aws.Core.Configuration;
 using Knightfall.ScaleSet.Aws.RunnerBootstrap.Linux;
 using Microsoft.Extensions.Logging;
 
@@ -63,7 +64,7 @@ internal static class FargateBootstrapCommand
             using var ddb = new AmazonDynamoDBClient(taskCredentials, Configure(new AmazonDynamoDBConfig(), region, transport));
             using var helloTransport = HelloEndpointRegistration.CreateTransport();
             var registration = new HelloEndpointRegistration(helloTransport, settings.HelloEndpoint, settings.Region,
-                taskCredentials, TimeProvider.System);
+                taskCredentials, TimeProvider.System, RunnerProvisionerType.Fargate);
             var application = new FargateBootstrapApplication(settings, TimeProvider.System, logger);
             var runner = new LinuxOneJobRunner(boundary, stopGrace: TimeSpan.FromSeconds(20));
             return await application.RunAsync(metadataEndpoint, metadata, sts, ddb, runner, registration.RegisterAsync, token)

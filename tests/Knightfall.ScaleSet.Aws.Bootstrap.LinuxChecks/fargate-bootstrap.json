@@ -14,5 +14,5 @@
   "runnerDotnet": "/opt/scaleset/runner-dotnet/dotnet",
   "runnerChild": "/opt/scaleset/runner-child",
   "workScratch": "/work",
-  "helloEndpoint": "https://fixture.lambda-url.ap-southeast-2.on.aws/"
+  "helloEndpoint": "https://abc0123456.execute-api.ap-southeast-2.amazonaws.com/v1/hello"
 }

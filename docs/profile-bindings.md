@@ -203,8 +203,12 @@ Use one dedicated bootstrap role per active or draining profile. The compiler an
 | Scope | Guarantee and shared resources |
 | --- | --- |
 | AWS role session (`aws:userid`) | An authenticated HELLO binds the recipient key to that principal. Exact unexpired retries preserve the original HELLO and expiry. The encrypted OFFER is bound to its allocation and recipient and can be consumed once through that principal's conditional delete. |
-| Profile | The profile has its own HELLO broker and reserved concurrency. Sessions within that profile can still compete for the broker. Authorize the role for its own endpoint only. |
-| Deployment and account/Region | Brokers and the controller share the lifecycle table's throughput. Lambda reserves capacity from the regional account quota for each broker. Other functions cannot consume those reserved slots. |
+| Profile | Each profile has its own HELLO broker and reservation. Fargate admits one pending registration per task session while its inbox row exists. Tasks can start concurrently. Their API and inbox throughput remain shared. Authorize only the profile's own endpoint. |
+| Deployment and account/Region | Brokers and the controller share the lifecycle table's throughput. API Gateway has a regional account quota. Lambda reserves capacity from that Region's account quota for each broker. Other functions cannot consume those reserved slots. |
+
+In the [Fargate example](../testdata/config/fargate-only.yaml), `No-Docker` is the runner group. Use `runs-on: linux-shell` to select the scale set. To use `runs-on: no-docker`, include `no-docker` in that profile's managed labels. Keep labels disjoint within a GitHub scope. [Selecting a group and label](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/use-in-a-workflow)
+
+Ten assigned jobs can use ten task sessions on the same profile role. With empty, complete inventory and enough AWS capacity, the example's `maxRunners: 24` and `idleReserve: 1` yield a target of eleven tasks, including one warm spare. A maximum of ten caps the total at ten. A maximum of three lets three jobs run at once while the others wait for capacity. Each task registers separately.
 
 Check IAM trust and grants outside this stack as well. Restrict each role to the intended backend and deployment, and deny access to other brokers. Configuration validation cannot see grants in another stack or account. Separate controller authority requires a distinct deployment. [HELLO qualification and monitoring](operator-runbook.md#cut-over-runner-hello-registration)
 

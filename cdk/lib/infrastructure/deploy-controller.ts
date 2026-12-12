@@ -32,6 +32,7 @@ import {
   saveAttempt,
 } from "./deployment-recovery.ts";
 import type { DeploymentAttempt } from "./deployment-recovery.ts";
+import { fargateHelloProtocol } from "./fargate-hello.ts";
 import { validateFargatePreflight, validRoleId } from "./fargate-preflight.ts";
 import { importedTableGuard } from "./imported-table.ts";
 import { resolveImportedEncryption } from "./imported-encryption.ts";
@@ -688,6 +689,18 @@ export function deployController(
       const current = validateRuntime(
         parseAwsObject(decodeConfiguration(currentBytes)),
       );
+      if (
+        current.spec.mode === "active" &&
+        current.spec.profiles.some(
+          ({ state, provisioner }) =>
+            state !== "disabled" && provisioner.type === "fargate",
+        ) &&
+        outputs.get("FargateHelloProtocol") !== fargateHelloProtocol
+      ) {
+        throw new Error(
+          "Use the prior tooling to drain and retire legacy runners and switch to dry-run before replacing Fargate HELLO endpoints.",
+        );
+      }
       if (
         deploymentIdentity(current) !== identity ||
         trackingTableName(current) !== table ||

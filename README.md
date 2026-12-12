@@ -47,20 +47,26 @@ flowchart LR
     C <-->|"Lease, journal and encrypted offers"| D[("DynamoDB")]
     C -->|"EC2 provider"| E["Ephemeral EC2 runners"]
     C -->|"Fargate provider"| F["Standalone Fargate runners"]
-    E -->|"Authenticated HELLO"| B["HELLO broker"]
-    F -->|"Authenticated HELLO"| B
+    E -->|"IAM Function URL"| B["EC2 HELLO broker"]
+    F -->|"Signed HELLO"| A["API Gateway"]
+    A -->|"Per task session"| I[("DynamoDB inbox")]
+    I -->|"Pending insert"| S["Fargate HELLO broker"]
     B --> D
+    S --> D
     E <-->|"Scoped offer"| D
     F <-->|"Scoped offer"| D
     E -->|"One job"| GH
     F -->|"One job"| GH
 ```
 
-The controller keeps durable ownership and effect records in DynamoDB. Runner
-bootstraps register through the IAM-authenticated HELLO broker and consume their
-own encrypted just-in-time offers. Runner instances and tasks connect to GitHub
-to execute a job. EventBridge and SQS also deliver resource observations to the
-controller.
+The controller keeps durable ownership and effect records in DynamoDB. Each
+enabled profile has a dedicated bootstrap role and HELLO broker. Fargate tasks
+can register concurrently. The inbox binds each task session to its first
+registration so exact retries create no new stream record. After confirmation,
+each runner consumes its own encrypted just-in-time offer and connects to
+GitHub for one job. EventBridge and SQS also deliver resource observations to
+the controller. See the [HELLO upgrade procedure](docs/operator-runbook.md#cut-over-runner-hello-registration)
+before changing an existing deployment.
 
 ## Run on AWS
 
@@ -112,8 +118,8 @@ To diagnose contention, use
 `make check-integration` exercises the YAML emitter and requires AWS CLI v2
 for `make check-imported-table`. This test passes synthetic credentials and
 an explicit loopback endpoint to the CLI in an isolated environment.
-It also runs `make check-hello-admission` with loopback DynamoDB and simulated
-API Gateway identity and stream delivery. Run `make restore-cdk` first to
+It also runs `make check-hello-admission` with loopback DynamoDB Streams and
+simulated API Gateway identity and Lambda delivery. Run `make restore-cdk` first to
 install the pinned dependencies. The
 [released SDK baseline](docs/dependency-baseline.md) records package versions
 and session-recovery limits. Maintainers can follow the

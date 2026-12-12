@@ -5,6 +5,7 @@ import * as iam from "aws-cdk-lib/aws-iam";
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as logs from "aws-cdk-lib/aws-logs";
 import type { Construct } from "constructs";
+import { fargateHello } from "./fargate-hello.ts";
 import { trackingTableDecrypt } from "./imported-encryption.ts";
 
 export function helloIngress(
@@ -12,6 +13,7 @@ export function helloIngress(
   id: string,
   table: ITable,
   bootstrapRole: iam.IRole,
+  backend: "ec2" | "fargate",
   reservedConcurrency: number,
   tableKeyArn?: string,
 ) {
@@ -38,6 +40,28 @@ export function helloIngress(
       HELLO_ENABLED: String(active),
     },
   });
+  if (active) {
+    if (tableKeyArn)
+      broker.addToRolePolicy(
+        trackingTableDecrypt(scope, tableKeyArn, table.tableName),
+      );
+
+    broker.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["dynamodb:GetItem", "dynamodb:PutItem"],
+        resources: [table.tableArn],
+        conditions: {
+          "ForAllValues:StringLike": {
+            "dynamodb:LeadingKeys": ["HELLO#BROKER#AROA*"],
+          },
+          Null: { "dynamodb:LeadingKeys": "false" },
+        },
+      }),
+    );
+  }
+  if (backend === "fargate") {
+    return fargateHello(scope, id, bootstrapRole, broker, reservedConcurrency);
+  }
   const endpoint = broker.addFunctionUrl({
     authType: lambda.FunctionUrlAuthType.AWS_IAM,
   });
@@ -47,23 +71,6 @@ export function helloIngress(
   });
   const dependencies = [broker, endpoint];
   if (!active) return { dependencies, statements: [] };
-  if (tableKeyArn)
-    broker.addToRolePolicy(
-      trackingTableDecrypt(scope, tableKeyArn, table.tableName),
-    );
-
-  broker.addToRolePolicy(
-    new iam.PolicyStatement({
-      actions: ["dynamodb:GetItem", "dynamodb:PutItem"],
-      resources: [table.tableArn],
-      conditions: {
-        "ForAllValues:StringLike": {
-          "dynamodb:LeadingKeys": ["HELLO#BROKER#AROA*"],
-        },
-        Null: { "dynamodb:LeadingKeys": "false" },
-      },
-    }),
-  );
   const statements = [
     new iam.PolicyStatement({
       actions: ["lambda:InvokeFunctionUrl"],
