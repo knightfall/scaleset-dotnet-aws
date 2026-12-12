@@ -17,14 +17,18 @@ own ECR registry when importing an archive. [GitHub artifact attestations](https
 
 - In active repository rulesets, protect `main` from deletion and non-fast-forward updates.
   Require squash-merged pull requests, resolved review threads, and the strict
-  `check` status from GitHub Actions. Keep the bypass list empty. Protect all
+  `check` status from GitHub Actions. Require at least one approving review,
+  dismiss stale approvals on new commits and require approval of the most
+  recent reviewable push by someone other than the pusher. Apply these
+  [review rules](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-a-pull-request-before-merging)
+  to workflow changes too. Keep the bypass list empty. Protect all
   `refs/tags/v*` against updates and deletion with an empty bypass list. Require
   a separate creation rule with repository administrators as its only bypass.
   Enable immutable releases in the repository settings.
 - Create a `production` environment. Select the deployment branch policy
   **Selected branches and tags**, with a single branch rule for `main`.
-  Configure required reviewers and disable administrator bypass. Where the
-  maintainer team supports it, prevent self-review.
+  Configure required reviewers, prevent self-review and disable administrator
+  bypass. The dispatcher needs a different person to approve production.
 - Add the `production` environment secret `RELEASE_SETTINGS_READ_TOKEN`.
   Use a fine-grained token from an administrator, scoped to this repository
   with **Administration** read access, the required **Metadata** read access,

@@ -60,7 +60,9 @@ print(os.environ["TEST_TAG_COMMIT"], ref + "^{}")
         branch = self.rules(11, "branch", "~DEFAULT_BRANCH", [], [
             {"type": "deletion"}, {"type": "non_fast_forward"},
             {"type": "pull_request", "parameters": {
-                "allowed_merge_methods": ["squash"], "required_review_thread_resolution": True}},
+                "allowed_merge_methods": ["squash"], "required_review_thread_resolution": True,
+                "required_approving_review_count": 1, "dismiss_stale_reviews_on_push": True,
+                "require_last_push_approval": True}},
             {"type": "required_status_checks", "parameters": {
                 "do_not_enforce_on_create": False, "strict_required_status_checks_policy": True,
                 "required_status_checks": [{"context": "check", "integration_id": 15368}]}},
@@ -77,7 +79,8 @@ print(os.environ["TEST_TAG_COMMIT"], ref + "^{}")
             "rulesets/11": branch, "rulesets/12": immutable, "rulesets/13": creation,
             "environments/production": {"can_admins_bypass": False,
                                         "deployment_branch_policy": {"custom_branch_policies": True},
-                                        "protection_rules": [{"type": "required_reviewers", "reviewers": [{"id": 1}]}]},
+                                        "protection_rules": [{"type": "required_reviewers", "prevent_self_review": True,
+                                                              "reviewers": [{"id": 1}]}]},
             "environments/production/deployment-branch-policies": {
                 "total_count": 1, "branch_policies": [{"name": "main", "type": "branch"}]},
             "actions/workflows/release-candidate.yml": {"id": 15},
@@ -182,6 +185,36 @@ print(os.environ["TEST_TAG_COMMIT"], ref + "^{}")
                 result = self.run_gate(api, script="production", RELEASE_SETTINGS_READ_TOKEN="settings-token")
                 self.assertNotEqual(0, result.returncode)
                 self.assertIn(error, result.stderr)
+
+    def test_requires_independent_approval_of_current_changes(self):
+        for key, values in (
+            ("required_approving_review_count", (None, 0, -1, 1.5, "1", True)),
+            ("dismiss_stale_reviews_on_push", (None, False)),
+            ("require_last_push_approval", (None, False)),
+        ):
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    api = copy.deepcopy(self.api)
+                    parameters = api["rulesets/11"]["rules"][2]["parameters"]
+                    if value is None:
+                        del parameters[key]
+                    else:
+                        parameters[key] = value
+                    result = self.run_gate(api, script="production", args=("--settings-only",),
+                                           RELEASE_SETTINGS_READ_TOKEN="settings-token")
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn("explicit bypass evidence", result.stderr)
+
+    def test_production_rejects_self_review(self):
+        rule = self.api["environments/production"]["protection_rules"][0]
+        for value in (False, None):
+            if value is None:
+                del rule["prevent_self_review"]
+            else:
+                rule["prevent_self_review"] = value
+            result = self.run_gate(script="production", RELEASE_SETTINGS_READ_TOKEN="settings-token")
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("self-review prevented", result.stderr)
 
     def test_production_rejects_effective_rules_and_bypass_drift(self):
         for path, mutate in (
