@@ -36,6 +36,21 @@ const table = trackingTableName(prior.runtime);
 const { account, region } = prior.runtime.spec.aws;
 const scope = `arn:aws:cloudformation:${region}:${account}`;
 const stackId = `${scope}:stack/${stackName}/fixture-stack`;
+const tableId = "00000000-0000-0000-0000-000000000001";
+const tableInfo = {
+  TableArn: `arn:aws:dynamodb:${region}:${account}:table/${table}`,
+  TableName: table,
+  TableId: tableId,
+  TableStatus: "ACTIVE",
+};
+const reservation = { Key: "scaleset-aws:import-owner", Value: environment };
+const marker = {
+  PK: { S: "CONTROL#TABLE" },
+  SK: { S: "OWNER" },
+  deployment: { S: environment },
+  tableId: { S: tableId },
+  stackId: { S: stackId },
+};
 const version = "exact-prior-version";
 const candidate = compileConfig(
   JSON.stringify({
@@ -91,7 +106,6 @@ function fixture({
   prepareLost = false,
   executeLost = false,
   templateDrift = false,
-  importedState = 0,
   wrongAbsenceCode = false,
   tableAppearsAfterPrepare = false,
   keepRollback = false,
@@ -102,6 +116,7 @@ function fixture({
   let count = 0;
   let prepared: { name: string; id: string; template: unknown } | undefined;
   let reviewExists = false;
+  let owner: typeof marker | undefined = stackMissing ? undefined : marker;
   let executed = false;
   let complete = false;
   let executionToken: string | undefined;
@@ -311,23 +326,55 @@ function fixture({
         return ok({ Table: { TableName: table } });
       }
       if (proposed.runtime.spec.tracking.table.type === "import") {
-        return ok({
-          Table: {
-            TableArn: `arn:aws:dynamodb:${region}:${account}:table/${table}`,
-            TableName: table,
-            TableStatus: "ACTIVE",
-          },
-        });
+        return ok({ Table: tableInfo });
       }
       return serviceFailure(
         "An error occurred (ResourceNotFoundException) when calling the DescribeTable operation: Not found",
       );
     }
-    if (args.includes("query")) {
-      steps.push("catalog");
+    if (args.includes("list-tags-of-resource")) {
+      steps.push("reservation");
+      assert.equal(option(args, "--resource-arn"), tableInfo.TableArn);
+      assert.ok(args.includes("--no-paginate"));
+      return ok({ Tags: [reservation] });
+    }
+    if (args.includes("get-item")) {
+      steps.push("owner");
       assert.equal(option(args, "--table-name"), table);
+      assert.deepEqual(JSON.parse(option(args, "--key")), {
+        PK: marker.PK,
+        SK: marker.SK,
+      });
       assert.ok(args.includes("--consistent-read"));
-      return ok({ Count: importedState });
+      assert.equal(option(args, "--return-consumed-capacity"), "TOTAL");
+      return ok({ Item: owner, ConsumedCapacity: { TableName: table } });
+    }
+    if (args.includes("scan")) {
+      steps.push("scan");
+      assert.equal(option(args, "--table-name"), table);
+      assert.deepEqual(args.slice(7), [
+        "--table-name",
+        table,
+        "--consistent-read",
+        "--select",
+        "COUNT",
+        "--limit",
+        "2",
+        "--no-paginate",
+      ]);
+      const count = owner ? 1 : 0;
+      return ok({ Count: count, ScannedCount: count });
+    }
+    if (args.includes("put-item")) {
+      steps.push("claim");
+      assert.equal(option(args, "--table-name"), table);
+      assert.equal(
+        option(args, "--condition-expression"),
+        "attribute_not_exists(PK)",
+      );
+      if (owner) return serviceFailure("ConditionalCheckFailedException");
+      owner = JSON.parse(option(args, "--item"));
+      return ok({ ConsumedCapacity: { TableName: table } });
     }
     if (args.includes("get-object")) {
       steps.push("source");
@@ -646,7 +693,15 @@ test("the protected deploy holds an alpha.1 hosting move or STATUS grant removal
         deployController({ compiled: proposed, generation: "2" }, cloud.run),
       /retirement preflight failed/u,
     );
-    assert.deepEqual(cloud.steps, ["identity", "stack", "source", "preflight"]);
+    assert.deepEqual(cloud.steps, [
+      "identity",
+      "stack",
+      "source",
+      "table",
+      "reservation",
+      "owner",
+      "preflight",
+    ]);
   }
 });
 
@@ -1008,40 +1063,306 @@ test("cleanup holds a prepared change set if the authoritative stack identity is
   assert.ok(!cloud.steps.includes("execute"));
 });
 
-test("a fresh imported table is checked before preparation and execution without overwriting existing state", () => {
-  const imported = compileConfig(
-    JSON.stringify({
-      ...candidate.runtime,
-      kind: "RunnerController",
-      spec: {
-        ...candidate.runtime.spec,
-        tracking: { table: { type: "import", name: table } },
-      },
-    }),
-  );
-  const empty = fixture({ stackMissing: true, proposed: imported });
-  deployController(
-    { compiled: imported, generation: "2" },
-    empty.run,
-    newRecoveryDirectory(),
-  );
-  assert.equal(empty.steps.filter((step) => step === "catalog").length, 2);
-  assert.ok(empty.steps.includes("execute"));
-  const occupied = fixture({
-    stackMissing: true,
-    proposed: imported,
-    importedState: 1,
-  });
+const imported = compileConfig(
+  JSON.stringify({
+    ...candidate.runtime,
+    kind: "RunnerController",
+    spec: {
+      ...candidate.runtime.spec,
+      tracking: { table: { type: "import", name: table } },
+    },
+  }),
+);
+const importTarget = { compiled: imported, generation: "2" };
+
+test("only the exact prepared stack can claim an empty imported table before execution", () => {
+  const cloud = fixture({ stackMissing: true, proposed: imported });
+  deployController(importTarget, cloud.run, newRecoveryDirectory());
+  assert.equal(cloud.steps.filter((step) => step === "scan").length, 3);
+  assert.equal(cloud.steps.filter((step) => step === "claim").length, 1);
+  assert.ok(cloud.steps.indexOf("template") < cloud.steps.indexOf("claim"));
+  assert.ok(cloud.steps.indexOf("claim") < cloud.steps.indexOf("execute"));
+  assert.equal(cloud.steps.at(-1), "owner");
+});
+
+test("any prior row or incomplete scan rejects initial import without writes", () => {
+  for (const result of [
+    { Count: 1, ScannedCount: 1 },
+    {
+      Count: 0,
+      ScannedCount: 0,
+      LastEvaluatedKey: { PK: { S: "ENV#foreign" } },
+    },
+    { Count: 0, ScannedCount: 1 },
+    {},
+  ]) {
+    const cloud = fixture({ stackMissing: true, proposed: imported });
+    assert.throws(
+      () =>
+        deployController(
+          importTarget,
+          (program, args) => {
+            const reply = cloud.run(program, args);
+            return args.includes("scan") ? ok(result) : reply;
+          },
+          newRecoveryDirectory(),
+        ),
+      /already holds state/u,
+    );
+    assert.deepEqual(cloud.steps, [
+      "identity",
+      "stack",
+      "table",
+      "reservation",
+      "owner",
+      "scan",
+    ]);
+  }
+});
+
+test("independent contenders that both read empty serialize on one conditional claim", () => {
+  const first = fixture({ stackMissing: true, proposed: imported });
+  const second = fixture({ stackMissing: true, proposed: imported });
+  const competing = stackId.replace("fixture-stack", "competing-stack");
+  const shared = first.run;
+  let winner: string | undefined;
+  // Stop at the write boundary and run the second deployment through it.
+  // Each contender has already observed an empty table when the CAS runs.
+  const contender = (program: string, args: string[]): CommandResult => {
+    if (args.includes("dynamodb")) {
+      if (args.includes("put-item")) {
+        assert.equal(JSON.parse(option(args, "--item")).stackId.S, competing);
+        winner = competing;
+      }
+      return shared(program, args);
+    }
+    const result = second.run(
+      program,
+      args.map((value) => value.replace(competing, stackId)),
+    );
+    return { ...result, stdout: result.stdout.replaceAll(stackId, competing) };
+  };
   assert.throws(
     () =>
       deployController(
-        { compiled: imported, generation: "2" },
-        occupied.run,
+        importTarget,
+        (program, args) => {
+          if (args.includes("put-item")) {
+            assert.equal(winner, undefined);
+            deployController(importTarget, contender, newRecoveryDirectory());
+            assert.equal(winner, competing);
+          }
+          return shared(program, args);
+        },
         newRecoveryDirectory(),
       ),
-    /already holds state/u,
+    /put-item failed/u,
   );
-  assert.deepEqual(occupied.steps, ["identity", "stack", "table", "catalog"]);
+  assert.ok(second.steps.includes("execute"));
+  assert.ok(!first.steps.includes("execute"));
+  assert.equal(first.steps.filter((step) => step === "claim").length, 2);
+});
+
+test("a lost claim reply preserves the marker and resuming the same preparation never rewrites it", () => {
+  const cloud = fixture({ stackMissing: true, proposed: imported });
+  const directory = newRecoveryDirectory();
+  assert.throws(
+    () =>
+      deployController(
+        importTarget,
+        (program, args) => {
+          const result = cloud.run(program, args);
+          return args.includes("put-item") ? failure("reply lost") : result;
+        },
+        directory,
+      ),
+    /put-item failed/u,
+  );
+  assert.ok(!cloud.steps.includes("execute"));
+  assert.ok(!cloud.steps.includes("delete-exact-change-set"));
+  const resume = recoveryRecord(directory);
+  assert.equal(readAttempt(resume).importedTableId, tableId);
+  let stacks = 0;
+  assert.throws(
+    () =>
+      deployController(
+        { ...importTarget, resume },
+        (program, args) => {
+          const result = cloud.run(program, args);
+          return args.includes("describe-stacks") && ++stacks === 2
+            ? failure("late lookup unavailable")
+            : result;
+        },
+        directory,
+      ),
+    /Could not establish/u,
+  );
+  assert.ok(!cloud.steps.includes("delete-exact-change-set"));
+  assert.equal(readDecision(resume, readAttempt(resume).name), undefined);
+  deployController({ ...importTarget, resume }, cloud.run, directory);
+  for (const step of ["prepare", "claim", "execute"]) {
+    assert.equal(cloud.steps.filter((value) => value === step).length, 1, step);
+  }
+});
+
+test("inspection cannot endorse removing a review stack with a present or uncertain import claim", () => {
+  const cloud = fixture({ stackMissing: true, proposed: imported });
+  const directory = newRecoveryDirectory();
+  let stacks = 0;
+  assert.throws(
+    () =>
+      deployController(
+        importTarget,
+        (program, args) => {
+          const result = cloud.run(program, args);
+          return args.includes("describe-stacks") && ++stacks === 3
+            ? failure("late lookup unavailable")
+            : result;
+        },
+        directory,
+      ),
+    /Could not establish/u,
+  );
+  const inspect = { ...importTarget, inspectReview: recoveryRecord(directory) };
+  assert.equal(deployController(inspect, cloud.run, directory), stackId);
+  for (const reply of [
+    ok({ Item: marker, ConsumedCapacity: { TableName: table } }),
+    failure("ambiguous"),
+  ]) {
+    assert.throws(
+      () =>
+        deployController(
+          inspect,
+          (program, args) => {
+            const result = cloud.run(program, args);
+            return args.includes("get-item") ? reply : result;
+          },
+          directory,
+        ),
+      /no verified owner|Imported table get-item failed/u,
+    );
+  }
+  assert.ok(!cloud.steps.includes("claim"));
+  assert.ok(!cloud.steps.includes("execute"));
+});
+
+test("established imports require the exact durable stack and table binding even during recovery", () => {
+  for (const override of [
+    undefined,
+    { ...marker, stackId: { S: stackId + "-other" } },
+    { ...marker, deployment: { S: "foreign" } },
+    { ...marker, expiresAt: { N: "100" } },
+    { ...marker, tableId: { S: "restored" } },
+  ]) {
+    const cloud = fixture({ deployed: imported, proposed: imported });
+    assert.throws(
+      () =>
+        deployController(
+          importTarget,
+          (program, args) => {
+            const result = cloud.run(program, args);
+            return args.includes("get-item")
+              ? ok({ ConsumedCapacity: { TableName: table }, Item: override })
+              : result;
+          },
+          newRecoveryDirectory(),
+        ),
+      /no verified owner/u,
+    );
+    assert.ok(!cloud.steps.includes("prepare"));
+    assert.ok(!cloud.steps.includes("claim"));
+  }
+  const own = fixture({
+    deployed: imported,
+    proposed: imported,
+    executeLost: true,
+  });
+  const directory = newRecoveryDirectory();
+  assert.throws(
+    () => deployController(importTarget, own.run, directory),
+    /execution failed/u,
+  );
+  const resume = recoveryRecord(directory);
+  deployController({ ...importTarget, resume }, own.run, directory);
+  assert.equal(own.steps.filter((step) => step === "execute").length, 1);
+  assert.equal(own.steps.filter((step) => step === "owner").length, 3);
+  assert.ok(!own.steps.includes("scan"));
+  assert.ok(!own.steps.includes("claim"));
+});
+
+test("even an empty stack-managed table cannot be re-imported", () => {
+  const cloud = fixture({ stackMissing: true, proposed: imported });
+  assert.throws(
+    () =>
+      deployController(
+        importTarget,
+        (program, args) => {
+          const response = cloud.run(program, args);
+          return args.includes("list-tags-of-resource")
+            ? ok({
+                Tags: [
+                  reservation,
+                  { Key: "scaleset-aws:managed-stack", Value: "another-stack" },
+                ],
+              })
+            : response;
+        },
+        newRecoveryDirectory(),
+      ),
+    /reservation/u,
+  );
+  assert.ok(!cloud.steps.includes("prepare"));
+  assert.ok(!cloud.steps.includes("claim"));
+});
+
+test("fail closed when import identity, reservation, table region or emptiness changes", () => {
+  for (const [operation, substitute, pattern] of [
+    [
+      "describe-table",
+      {
+        Table: {
+          ...tableInfo,
+          TableId: "11111111-1111-1111-1111-111111111111",
+        },
+      },
+      /single-Region/u,
+    ],
+    [
+      "describe-table",
+      { Table: { ...tableInfo, Replicas: [{}] } },
+      /single-Region/u,
+    ],
+    ["list-tags-of-resource", { Tags: [] }, /reservation/u],
+    [
+      "list-tags-of-resource",
+      { Tags: [{ Key: "scaleset-aws:import-owner", Value: "other" }] },
+      /reservation/u,
+    ],
+    [
+      "list-tags-of-resource",
+      { Tags: [reservation], NextToken: "more" },
+      /reservation/u,
+    ],
+    ["scan", { Count: 1, ScannedCount: 1 }, /already holds state/u],
+  ] as const) {
+    const cloud = fixture({ stackMissing: true, proposed: imported });
+    assert.throws(
+      () =>
+        deployController(
+          importTarget,
+          (program, args) => {
+            const reply = cloud.run(program, args);
+            return args.includes(operation) && cloud.steps.includes("prepare")
+              ? ok(substitute)
+              : reply;
+          },
+          newRecoveryDirectory(),
+        ),
+      pattern,
+    );
+    assert.ok(!cloud.steps.includes("claim"));
+    assert.ok(!cloud.steps.includes("execute"));
+  }
 });
 
 test("deployment redacts malformed AWS response text and holds execution", () => {

@@ -1,4 +1,4 @@
-.PHONY: check check-dotnet check-cdk check-lifecycle check-integration restore-cdk
+.PHONY: check check-dotnet check-cdk check-lifecycle check-integration check-imported-table restore-cdk
 
 MINISTACK_PYTHON ?= python3
 MINISTACK_TEST_OPTIONS ?=
@@ -31,7 +31,10 @@ check-lifecycle:
 	dotnet build $(LIFECYCLE_TESTS) --configuration Release --no-restore
 	$(MINISTACK_PYTHON) tests/ministack/run.py dotnet test --project $(LIFECYCLE_TESTS) --configuration Release --no-build $(MINISTACK_TEST_OPTIONS)
 
-check-integration:
+check-imported-table:
+	$(MINISTACK_PYTHON) tests/ministack/run.py node --test cdk/test/imported-table.integration.ts
+
+check-integration: check-imported-table
 	dotnet restore $(INTEGRATION_TESTS) --locked-mode
 	dotnet build $(INTEGRATION_TESTS) --configuration Release --no-restore
 	$(MINISTACK_PYTHON) tests/ministack/run.py --with-iam dotnet test --project $(INTEGRATION_TESTS) --configuration Release --no-build $(MINISTACK_TEST_OPTIONS)

@@ -9,6 +9,7 @@ import {
   Duration,
   RemovalPolicy,
   Stack,
+  Tags,
 } from "aws-cdk-lib";
 import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
 import * as ecs from "aws-cdk-lib/aws-ecs";
@@ -36,6 +37,7 @@ import {
 } from "./deployment-input.ts";
 import type { ControllerDeploymentEnvironment } from "./deployment-input.ts";
 import { validateFargatePreflight } from "./fargate-preflight.ts";
+import { managedTableTag } from "./imported-table.ts";
 import { helloIngress } from "./hello-ingress.ts";
 import {
   resolveImportedEncryption,
@@ -169,7 +171,7 @@ export class ControllerInfrastructure extends Stack {
       }
     }
     if (active) {
-      grantTableAccess(this.controllerRole, this.trackingTable);
+      grantTableAccess(this.controllerRole, this.trackingTable, runtime);
       if (encryption.trackingTableKeyArn) {
         this.controllerRole.addToPolicy(
           trackingTableDecrypt(
@@ -319,6 +321,7 @@ export class ControllerInfrastructure extends Stack {
       billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
       removalPolicy: RemovalPolicy.RETAIN,
     });
+    Tags.of(table).add(managedTableTag, this.stackId);
     table.addGlobalSecondaryIndex({
       indexName: "due",
       partitionKey: { name: "dueShard", type: dynamodb.AttributeType.STRING },

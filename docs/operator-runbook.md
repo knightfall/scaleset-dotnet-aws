@@ -131,6 +131,57 @@ npm --prefix cdk run deploy:controller -- \
   --config "$source_yaml" --generation "$generation" --telemetry "$telemetry_json"
 ```
 
+### Reserve an imported lifecycle table
+
+Use one single-Region table per deployment. Before first use, including dry-run,
+have the table owner confirm that no other stack, role, resource policy or
+writer can use it. A table owned by a dry-run stack is still allocated.
+Do not import a stack-managed table. Newly created controller tables have
+`scaleset-aws:managed-stack` set to the CloudFormation stack ID. The controller's
+create-mode grants require the import reservation tag to be absent.
+
+For an import, the table owner must first set exactly one
+`scaleset-aws:import-owner` tag to `<account>:<region>:<metadata.name>` and
+confirm [DynamoDB ABAC](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/abac-enable-ddb.html)
+is enabled. Deny table replacement, tag changes, replication and other writers
+throughout admission. Keep tag administration separate from the deployer and
+controller. Wait for the tag and policy to propagate and check the table and
+its `due` index with allowed and denied principals. A
+[consistent scan](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Scan.html)
+does not isolate concurrent writes.
+
+Use only the protected deploy command. Grant the deployer
+`dynamodb:DescribeTable`, `dynamodb:ListTagsOfResource` and `dynamodb:Scan`
+on the exact table plus `dynamodb:GetItem` and conditional `dynamodb:PutItem`
+on partition `CONTROL#TABLE`. Limit the last two using
+[`dynamodb:LeadingKeys`](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html).
+The wrapper verifies the reservation and physical `TableId` and requires
+the entire table to be empty. A single extra row, an incomplete count or
+uncertain ownership blocks import. After verifying the prepared change set,
+it conditionally claims `PK=CONTROL#TABLE`, `SK=OWNER` with the deployment ID,
+exact stack ARN and table UUID as strings `deployment`, `stackId` and `tableId`.
+It reads back the binding and rechecks the count before granting access.
+The marker has no expiry. A second stack cannot take the existing claim.
+Every update and recovery must match the original binding. The controller's
+transaction grants exclude the marker and other deployments' lease and profile
+partitions. Claims and handoffs still depend on sole table ownership.
+
+After an ambiguous claim, retain the table, prepared stack and private receipt.
+Use `--resume` with identical inputs. Never remove a review placeholder with
+a possible claim or transfer the marker to retry. After a confirmed deployment
+use a higher generation for compatible rollback, keeping the same binding.
+
+For a legacy unmarked table, suspend admission, fence every writer, take a
+backup and inspect every partition, grant, stack and inventory record. Stop
+if any ownership is foreign or uncertain. For an independently proven existing
+sole owner, use a separately reviewed maintenance operation under that freeze
+to set the reservation and conditionally insert the exact marker with
+`attribute_not_exists(PK)`. Read it back consistently and requalify effective
+policies before resuming. Separate shared deployments into dedicated tables
+under an approved migration that accounts for all leases, sessions, checkpoints,
+claims, handoffs and ambiguous operations. The wrapper never converts an
+existing table or rewrites another stack's marker.
+
 ### Recover an interrupted apply
 
 Use AWS CLI v2 and the same reviewed YAML, generation, and optional deployment inputs for recovery. Deployment names start with an ASCII letter and contain at most 110 letters, digits or hyphens so the derived CloudFormation name fits its 128-character limit. Deploy, synth and runtime emission all require valid UTF-8. [CloudFormation stack names](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_CreateStack.html) · [AWS CLI return codes](https://docs.aws.amazon.com/cli/latest/userguide/cli-usage-returncodes.html)
@@ -398,7 +449,7 @@ separately reviewed transition that preserves the predecessor lookup.
 1. Stop or isolate the prior controller and close bootstrap access to the destination. Preserve the source table, its effect journal, and external inventory as evidence. Select the backup or PITR point and restore to a separate table with the required keys, index, and encryption. Reapply TTL, PITR, and narrowly scoped access on the restored table. [DynamoDB restore considerations](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/pointintimerecovery_restores.html)
 2. With a dedicated recovery identity, scan every page of the restored table using consistent reads and purge the restored `HELLO#`, `OFFER#`, and untrusted `STATUS#` bootstrap records. Re-scan to verify the purge. Keep lease, catalog, checkpoint, and operation records available for reconciliation.
 3. Compare outstanding operations to the authoritative EC2, ECS, and GitHub observations and available source evidence. A post-backup side effect may already exist, and a restored `Planned` record alone cannot establish whether a send occurred after the backup. Hold those effects until their outcomes are resolved. Verify the table and establish fenced ownership before resuming admissions.
-4. The protected deploy requires the existing deployment to keep the same tracking table. An initial import also requires an empty catalog for the deployment. Keep service and bootstrap access stopped when the wrapper rejects a restored table. Use a reviewed recovery cutover that explicitly binds the verified destination and scoped identities after reconciliation. Confirm stale runner credentials remain denied before issuing fresh target-scoped access.
+4. The protected deploy requires the existing deployment to keep the same tracking table. [Initial import](#reserve-an-imported-lifecycle-table) requires an empty table. A restored table has a new UUID and needs independent ownership review. Reapply the reservation only under a freeze. Preserve the original marker as evidence and require an explicitly approved recovery binding for the restored copy. Keep service and bootstrap access stopped when the wrapper rejects a restored table. Use a reviewed recovery cutover that explicitly binds the verified destination and scoped identities after reconciliation. Confirm stale runner credentials remain denied before issuing fresh target-scoped access.
 
 ## Decommission with CDK
 

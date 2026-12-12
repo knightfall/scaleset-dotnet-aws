@@ -416,6 +416,9 @@ function verifyTemplate(
       DeletionPolicy: "Retain",
       UpdateReplacePolicy: "Retain",
       Properties: {
+        Tags: Match.arrayWith([
+          { Key: "scaleset-aws:managed-stack", Value: { Ref: "AWS::StackId" } },
+        ]),
         SSESpecification: { SSEEnabled: true },
         PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true },
         TimeToLiveSpecification: { AttributeName: "expiresAt", Enabled: true },
@@ -766,8 +769,26 @@ function verifyTaskRole(
   );
   const table = tableArn(template, spec);
   const due = { "Fn::Join": ["", [table, "/index/due"]] };
-  verifyGrants(statements, "dynamodb:GetItem", active ? scope([table]) : []);
-  verifyGrants(statements, "dynamodb:Query", active ? scope([table, due]) : []);
+  const identity = `${account}:${region}:${fixture.runtime.metadata.name}`;
+  const reservation: NonNullable<Statement["Condition"]> =
+    spec.tracking.table.type === "import"
+      ? {
+          StringEquals: {
+            "aws:ResourceTag/scaleset-aws:import-owner": identity,
+          },
+          Null: { "aws:ResourceTag/scaleset-aws:managed-stack": "true" },
+        }
+      : { Null: { "aws:ResourceTag/scaleset-aws:import-owner": "true" } };
+  verifyGrants(
+    statements,
+    "dynamodb:GetItem",
+    active ? scope([table], reservation) : [],
+  );
+  verifyGrants(
+    statements,
+    "dynamodb:Query",
+    active ? scope([table, due], reservation) : [],
+  );
   for (const action of expected) {
     if (
       action.startsWith("ec2:Describe") ||
@@ -814,7 +835,22 @@ function verifyTaskRole(
       statements,
       action,
       scope([table], {
-        StringEquals: { "dynamodb:EnclosingOperation": "TransactWriteItems" },
+        StringEquals: {
+          ...reservation.StringEquals,
+          "dynamodb:EnclosingOperation": "TransactWriteItems",
+        },
+        "ForAllValues:StringLike": {
+          "dynamodb:LeadingKeys": [
+            `ENV#${identity}`,
+            `PROFILE#${identity}#*`,
+            "CLAIM#*",
+            "OFFER#*",
+            ...(action === "dynamodb:ConditionCheckItem"
+              ? ["HELLO#BROKER#*"]
+              : []),
+          ],
+        },
+        Null: { ...reservation.Null, "dynamodb:LeadingKeys": "false" },
       }),
     );
   }

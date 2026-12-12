@@ -7,6 +7,7 @@ import type {
   RunnerControllerRuntime,
   RunnerProfile,
 } from "../config/types.ts";
+import { importOwnerTag, managedTableTag } from "./imported-table.ts";
 import { deploymentIdentity } from "./deployment-input.ts";
 
 export interface RunnerCluster {
@@ -30,19 +31,58 @@ export function fargateProfiles(profiles: readonly RunnerProfile[]) {
   );
 }
 
-export function grantTableAccess(role: iam.Role, table: ITable) {
-  allow(role, ["dynamodb:GetItem", "dynamodb:Query"], [table.tableArn]);
-  allow(role, ["dynamodb:Query"], [`${table.tableArn}/index/due`]);
+export function grantTableAccess(
+  role: iam.Role,
+  table: ITable,
+  runtime: RunnerControllerRuntime,
+) {
+  const identity = deploymentIdentity(runtime);
+  const imported = runtime.spec.tracking.table.type === "import";
+  const owner: Record<string, string> = imported
+    ? { [`aws:ResourceTag/${importOwnerTag}`]: identity }
+    : {};
+  const absent = {
+    [`aws:ResourceTag/${imported ? managedTableTag : importOwnerTag}`]: "true",
+  };
+  const reserved = {
+    ...(imported ? { StringEquals: owner } : {}),
+    Null: absent,
+  };
   allow(
     role,
-    [
-      "dynamodb:ConditionCheckItem",
-      "dynamodb:PutItem",
-      "dynamodb:UpdateItem",
-      "dynamodb:DeleteItem",
-    ],
+    ["dynamodb:GetItem", "dynamodb:Query"],
     [table.tableArn],
-    { StringEquals: { "dynamodb:EnclosingOperation": "TransactWriteItems" } },
+    reserved,
+  );
+  allow(role, ["dynamodb:Query"], [`${table.tableArn}/index/due`], reserved);
+
+  // Each transaction member is authorized separately. Exclude the owner
+  // record and other deployments' leases and profiles. HELLO is immutable.
+  const keys = [
+    `ENV#${identity}`,
+    `PROFILE#${identity}#*`,
+    "CLAIM#*",
+    "OFFER#*",
+  ];
+  const transaction = (permitted: string[]) => ({
+    StringEquals: {
+      ...owner,
+      "dynamodb:EnclosingOperation": "TransactWriteItems",
+    },
+    "ForAllValues:StringLike": { "dynamodb:LeadingKeys": permitted },
+    Null: { ...absent, "dynamodb:LeadingKeys": "false" },
+  });
+  allow(
+    role,
+    ["dynamodb:ConditionCheckItem"],
+    [table.tableArn],
+    transaction([...keys, "HELLO#BROKER#*"]),
+  );
+  allow(
+    role,
+    ["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"],
+    [table.tableArn],
+    transaction(keys),
   );
 }
 
