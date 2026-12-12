@@ -46,6 +46,8 @@ public sealed class ControllerLifecycleTests
         retained["state"] = "active";
         retained["github"]!["scaleSet"] = "retained-linux";
         retained["github"]!["labels"] = new JsonArray("retained-linux");
+        retained["provisioner"]!["bootstrapRoleArn"] = "arn:aws:iam::111122223333:role/retained-linux-bootstrap";
+        retained["provisioner"]!["taskDefinitionArn"] = "arn:aws:ecs:ap-southeast-2:111122223333:task-definition/retained-linux:1";
         profiles.Add(retained);
         var configuration = RuntimeConfigurationLoader.Load(JsonSerializer.SerializeToUtf8Bytes(document));
         var candidateDocument = document.DeepClone();
