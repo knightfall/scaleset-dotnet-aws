@@ -1044,5 +1044,48 @@
       }
     ],
     "errorPath": "/spec/profiles/2/provisioner/executionRoleArn"
+  },
+  {
+    "name": "EC2 profiles cannot share a bootstrap role",
+    "fault": "configuration",
+    "code": "semantic",
+    "base": "mixed-ec2-fargate",
+    "edits": [
+      {
+        "path": "/spec/profiles/1/provisioner/bootstrapRoleArn",
+        "value": "arn:aws:iam::111122223333:role/runner-linux-bootstrap"
+      }
+    ],
+    "errorPath": "/spec/profiles/1/provisioner/bootstrapRoleArn"
+  },
+  {
+    "name": "A draining Fargate profile cannot reuse another task role by path or case",
+    "fault": "configuration",
+    "code": "semantic",
+    "base": "mixed-ec2-fargate",
+    "edits": [
+      {
+        "path": "/spec/profiles/3/state",
+        "value": "draining"
+      },
+      {
+        "path": "/spec/profiles/3/provisioner/bootstrapRoleArn",
+        "value": "arn:aws:iam::111122223333:role/other/FARGATE-SHELL-BOOTSTRAP"
+      }
+    ],
+    "errorPath": "/spec/profiles/3/provisioner/bootstrapRoleArn"
+  },
+  {
+    "name": "Fargate and EC2 cannot share a bootstrap role",
+    "fault": "configuration",
+    "code": "semantic",
+    "base": "mixed-ec2-fargate",
+    "edits": [
+      {
+        "path": "/spec/profiles/2/provisioner/bootstrapRoleArn",
+        "value": "arn:aws:iam::111122223333:role/runner-arm64-bootstrap"
+      }
+    ],
+    "errorPath": "/spec/profiles/2/provisioner/bootstrapRoleArn"
   }
 ]

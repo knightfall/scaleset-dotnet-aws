@@ -127,9 +127,10 @@ public sealed class RuntimeConfigurationTests
     }
 
     [Fact]
-    public void PreservesSamePurposeRoleSharingAndChecksDisabledBindingWhenEnabled()
+    public void PreservesExecutionRoleSharingAndExcludesDisabledBootstrapBindings()
     {
         var shared = ConfigurationFixtures.EditRuntime(ConfigurationFixtures.Mixed,
+            ConfigurationEdit.Set("/spec/profiles/1/state", "disabled"),
             ConfigurationEdit.Set("/spec/profiles/1/provisioner/bootstrapRoleArn", "arn:aws:iam::111122223333:role/runner-linux-bootstrap"),
             ConfigurationEdit.Set("/spec/profiles/3/provisioner/executionRoleArn", "arn:aws:iam::111122223333:role/fargate-shell-execution"));
         Assert.Equal(4, RuntimeConfigurationLoader.Load(shared).Profiles.Length);

@@ -198,7 +198,7 @@ test("invalid or disabled requests perform no write and disclose no payload", as
   });
 });
 
-test("EC2 and Fargate sharing a role replay lost responses without rewriting another principal’s HELLO or expiry", async () => {
+test("both session ID formats replay lost responses without rewriting another principal’s HELLO or expiry", async () => {
   const burst = Array.from({ length: 8 }, (_, index) => {
     const suffix = (index + 1).toString(16);
     const id =

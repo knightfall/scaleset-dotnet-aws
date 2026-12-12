@@ -367,17 +367,8 @@ export class ControllerInfrastructure extends Stack {
     tableKeyArn?: string,
   ) {
     const dependencies: Construct[] = [];
-    const concurrencyByRole = new Map<string, number>();
     for (const { capacity, provisioner } of profiles) {
       const arn = provisioner.bootstrapRoleArn;
-      const configured =
-        (concurrencyByRole.get(arn) ?? 0) + capacity.maxRunners;
-      concurrencyByRole.set(
-        arn,
-        active ? Math.min(configured, maximumHelloConcurrencyPerRole) : 0,
-      );
-    }
-    for (const arn of [...concurrencyByRole.keys()].sort()) {
       const id = stableId("Bootstrap", arn);
       const role = iam.Role.fromRoleArn(this, id, arn);
       const ingress = helloIngress(
@@ -385,7 +376,9 @@ export class ControllerInfrastructure extends Stack {
         id,
         this.trackingTable,
         role,
-        concurrencyByRole.get(arn)!,
+        active
+          ? Math.min(capacity.maxRunners, maximumHelloConcurrencyPerRole)
+          : 0,
         tableKeyArn,
       );
       if (active) {

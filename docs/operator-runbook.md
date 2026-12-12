@@ -288,10 +288,10 @@ The controller stack reports a `Bootstrap…HelloUrl` output for each enabled
 bootstrap role. The output description identifies the matching role ARN. A
 dry-run deployment provides stable URLs with the brokers disabled. The active
 stack grants each role its own AWS IAM Function URL invocation and
-principal-scoped OFFER consumption. Each broker reserves the sum of `maxRunners`
-across its role's active and draining profiles in the stack, capped at 16 concurrent invocations.
-Profiles sharing a role also share that reservation. Disabled profiles contribute
-zero and dry-run brokers reserve zero.
+principal-scoped OFFER consumption. Each active or draining profile needs a
+dedicated bootstrap role. Its broker reserves the smaller of `maxRunners` and 16
+concurrent invocations. Disabled profiles contribute zero and dry-run brokers
+reserve zero.
 Active runner deployment requires a commercial AWS Region with Function URLs.
 GovCloud and China configurations remain available for dry-run without the broker.
 Runner subnets need an approved outbound Internet route for HTTPS to the role's exact endpoint.
@@ -304,7 +304,7 @@ blocks the stack update. A broker's reservation limits simultaneous invocations.
 
 For the affected role's broker, compare maximum `ConcurrentExecutions` against its reservation, `Throttles` (sum), `Invocations` (sum), and `Duration`. Use `UrlRequestCount`, `Url4xxCount`, `Url5xxCount`, and `UrlRequestLatency` for the URL. Lambda `Errors` counts function or runtime failures. Throttled invocations and handler-returned HTTP responses such as a HELLO conflict (409) or a table failure (503) have separate signals. Check table throttling and latency when the URL reports 5xx. These are aggregate metrics. Correlate them with boot times across profiles to distinguish shared saturation from a single runner's registration failure. [Lambda invocation metrics](https://docs.aws.amazon.com/lambda/latest/dg/monitoring-metrics-types.html) · [Function URL metrics](https://docs.aws.amazon.com/lambda/latest/dg/urls-monitoring.html)
 
-The offline fixtures exercise normal bursts, sustained role contention through both client retry limits, immutable replay and caller isolation. Role sharing remains supported. Use separate roles where admission failures in one group must be isolated from another group's startup load. Qualify actual quotas, throughput, and cold starts in the target account and Region. [Trust and availability boundaries](profile-bindings.md#secrets-and-role-separation)
+The offline fixtures exercise normal bursts, contention through both client retry limits, immutable replay and caller isolation. A separate broker protects another profile's reserved slots. It cannot give two tasks in one profile separate slots. Qualify actual quotas, throughput and cold starts in the target account and Region. [Trust and availability boundaries](profile-bindings.md#secrets-and-role-separation)
 
 The broker takes the principal from AWS authentication, validates up to 1 KiB
 of HELLO input, and conditionally creates one item at
@@ -325,6 +325,8 @@ unconfirmed and the runner stops before reading an OFFER. The sanitized runner o
 marker through failure and restart. If bursts exceed the qualified budget,
 reduce the simultaneous startup demand and recover failed allocations through
 the existing retirement procedure.
+
+For an older deployment with shared bootstrap roles, use the previous reviewed tooling while it can still read the deployed configuration. Stop admissions and [drain and retire](#add-drain-and-retire-a-profile) the affected profiles under their existing bindings. Retain all grants through exact session retirement and catalog tombstones. Preserve unresolved operations and occupied runners. If switching the whole deployment to dry-run, retire every granted profile first. Use the protected path to stage a compatible higher generation with distinct new roles, fresh profile IDs and reviewed numeric EC2 template versions. Verify that former sessions cannot call the replacement endpoints and that each new role can call only its own. Rebuild the pinned runner bindings for the matching outputs. The new validators must accept both the deployed and proposed configurations before upgrading. Keep the original table, leases and journals through the transition.
 
 1. For a deployment using direct HELLO writes, use the previous release to [drain and retire every granted profile](#add-drain-and-retire-a-profile). Settle staged or executing JIT operations, issued offers, and running jobs while their original grants remain. Old runners can finish consuming already issued offers during this phase. Keep the old generation through confirmed session retirement and durable catalog tombstones for all prior profiles. This is required because switching to dry-run removes their grants.
 2. Prepare a higher dry-run generation with fresh profile IDs for the new broker-backed bindings. Run `preflight retire` against the exact deployed runtime and confirm it authorizes the grant removal. Fence the old controller and use the protected deployment path for the dry-run generation. Revoke any remaining direct HELLO writers, including out-of-band role grants, and verify denial before continuing. Preserve the table and the lease, catalog, executor, effect and handoff records. The controller ignores any retained HELLO from the old partition namespace, even if it contains the broker's issuer field. Remove obsolete legacy rows with the operator recovery identity after accounting for all pre-cutover handoffs.

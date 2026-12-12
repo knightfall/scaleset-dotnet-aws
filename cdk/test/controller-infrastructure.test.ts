@@ -211,7 +211,7 @@ test("active service waits for its HELLO brokers and runner invocation policies"
   }
 });
 
-test("HELLO reservations add enabled capacity by role, cap it, and stay disabled in dry-run", () => {
+test("HELLO reservations isolate active and draining profiles, cap capacity, and stay disabled in dry-run", () => {
   const config = fixture("mixed-ec2-fargate");
   const spec = config.runtime.spec;
   const profiles = spec.profiles.map((profile) =>
@@ -223,11 +223,6 @@ test("HELLO reservations add enabled capacity by role, cap it, and stay disabled
               ? ("draining" as const)
               : profile.state,
           capacity: { ...profile.capacity, maxRunners: 6 },
-          provisioner: {
-            ...profile.provisioner,
-            bootstrapRoleArn:
-              "arn:aws:iam::111122223333:role/fargate-shell-bootstrap",
-          },
         }
       : profile,
   );
@@ -256,7 +251,8 @@ test("HELLO reservations add enabled capacity by role, cap it, and stay disabled
     {
       "runner-linux-bootstrap": 12,
       "runner-arm64-bootstrap": 16,
-      "fargate-shell-bootstrap": 12,
+      "fargate-shell-bootstrap": 6,
+      "fargate-arm-bootstrap": 6,
     },
   );
   for (const [, { Properties }] of dryRun) {
