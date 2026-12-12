@@ -42,7 +42,7 @@ internal sealed class FargateNativeFixture : IDisposable
     internal static readonly TimeSpan Reserve = TimeSpan.FromSeconds(2);
     internal static readonly EffectDispatcherTiming Timing = new(
         TimeSpan.FromSeconds(12), Reserve, TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(1));
-    internal static readonly FargateContainerApproval Approval = new(
+    internal FargateContainerApproval Approval { get; private set; } = new(
         "runner-fixture.invalid/job@sha256:" + new string('a', 64),
         ["/opt/scaleset/RunnerBootstrap"], ["fargate", "/opt/scaleset/bootstrap.json"]);
 
@@ -71,9 +71,13 @@ internal sealed class FargateNativeFixture : IDisposable
         Store = new DynamoDbLifecycleStore(table.Client, table.Name, Clock);
         Journal = new DynamoDbEffectJournal(Store, Clock);
         Dispatcher = new DynamoDbEffectDispatcher(Store, Clock, Timing);
-        Inspector = new FargateProfileInspector(_ecs, Iam, new FargateNetworkReader(_network), Clock);
+        Inspector = new FargateProfileInspector(_ecs, Iam, new FargateNetworkReader(_network), Clock,
+            _ => Task.FromResult<FargateControllerCaller?>(ControllerCaller));
     }
 
+    /// <summary>Standalone provider tests use a synthetic ECS controller session alongside loopback IAM.</summary>
+    internal static FargateControllerCaller ControllerCaller { get; } = new(Account,
+        $"arn:aws:sts::{Account}:assumed-role/controller/fixture-session", "AROAEXAMPLEHOST000001:fixture-session");
     internal FargateNativeWire Wire { get; }
     internal FargateFixtureClock Clock { get; }
     internal MiniStackTable Table { get; }
@@ -127,11 +131,13 @@ internal sealed class FargateNativeFixture : IDisposable
             RoleName = Family + "-bootstrap",
             AssumeRolePolicyDocument = Trust,
         }, cancellationToken)).Role;
-        ExecutionRoleArn = (await Iam.CreateRoleAsync(new CreateRoleRequest
+        var execution = (await Iam.CreateRoleAsync(new CreateRoleRequest
         {
             RoleName = Family + "-execution",
             AssumeRolePolicyDocument = Trust,
-        }, cancellationToken)).Role.Arn;
+        }, cancellationToken)).Role;
+        ExecutionRoleArn = execution.Arn;
+        Approval = Approval with { TaskRoleId = TaskRole.RoleId, ExecutionRoleId = execution.RoleId };
         ClusterArn = (await _ecs.CreateClusterAsync(new CreateClusterRequest { ClusterName = Family }, cancellationToken))
             .Cluster.ClusterArn;
 

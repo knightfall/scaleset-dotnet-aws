@@ -337,6 +337,25 @@ function validateProfile(
   }
 }
 
+export function requireSeparateControllerRole(
+  runtime: RunnerControllerRuntime,
+  name: string,
+): void {
+  runtime.spec.profiles.forEach(({ state, provisioner }, index) => {
+    if (state === "disabled" || provisioner.type !== "fargate") return;
+    if (
+      [provisioner.bootstrapRoleArn, provisioner.executionRoleArn].some(
+        (arn) => roleName(arn) === name.toLowerCase(),
+      )
+    ) {
+      fail(
+        `/spec/profiles/${index}/provisioner`,
+        "A Fargate runner cannot use the controller task role.",
+      );
+    }
+  });
+}
+
 function roleName(arn: string): string {
   // Within the deployment account, IAM role names are unique across paths and case.
   return arn.slice(arn.lastIndexOf("/") + 1).toLowerCase();

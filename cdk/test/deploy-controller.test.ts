@@ -76,6 +76,8 @@ function option(args: string[], name: string): string {
 }
 
 function fixture({
+  roleName = "ControllerTaskRole-unique",
+  controllerRoleId = (): string => "AROAEXAMPLEHOST000001",
   deniedBefore = false,
   deniedAfter = false,
   stackMissing = false,
@@ -159,8 +161,12 @@ function fixture({
         (resource) =>
           (resource as { Type: string }).Type === "AWS::ECS::TaskDefinition",
       ) as {
-        Properties: { ContainerDefinitions: [{ Environment?: unknown }] };
+        Properties: {
+          TaskRoleArn: { "Fn::GetAtt": [string, string] };
+          ContainerDefinitions: [{ Environment?: unknown }];
+        };
       };
+      const [taskRole] = task.Properties.TaskRoleArn["Fn::GetAtt"];
       assert.deepEqual(task.Properties.ContainerDefinitions[0].Environment, [
         { Name: "SCALESET_RUNTIME_BUCKET_OWNER", Value: account },
         ...(expectedFargatePreflight === undefined
@@ -169,6 +175,14 @@ function fixture({
               {
                 Name: "SCALESET_FARGATE_PREFLIGHT",
                 Value: expectedFargatePreflight,
+              },
+              {
+                Name: "SCALESET_CONTROLLER_ROLE_NAME",
+                Value: { Ref: taskRole },
+              },
+              {
+                Name: "SCALESET_CONTROLLER_ROLE_ID",
+                Value: { "Fn::GetAtt": [taskRole, "RoleId"] },
               },
             ]),
       ]);
@@ -193,6 +207,29 @@ function fixture({
     if (args.includes("get-caller-identity")) {
       steps.push("identity");
       return ok({ Account: account });
+    }
+    if (args.includes("describe-stack-resource")) {
+      assert.equal(option(args, "--stack-name"), currentStackId);
+      const logicalId = option(args, "--logical-resource-id");
+      assert.match(logicalId, /^ControllerTaskRole/u);
+      return ok({
+        StackResourceDetail: {
+          StackId: currentStackId,
+          LogicalResourceId: logicalId,
+          ResourceType: "AWS::IAM::Role",
+          PhysicalResourceId: roleName,
+        },
+      });
+    }
+    if (args.includes("get-role")) {
+      assert.equal(option(args, "--role-name"), roleName);
+      return ok({
+        Role: {
+          RoleName: roleName,
+          RoleId: controllerRoleId(),
+          Arn: `arn:aws:iam::${account}:role/${roleName}`,
+        },
+      });
     }
     if (args.includes("describe-stacks")) {
       steps.push("stack");
@@ -472,16 +509,54 @@ test("the protected deploy rechecks the published bootstrap object's exact key b
   }
 });
 
+test("an update refuses existing controller role reuse and changes before execution", () => {
+  const target = { compiled: candidate, generation: "2" };
+  for (const name of ["Fargate-Shell-Bootstrap", "fargate-shell-execution"]) {
+    const reuse = fixture({ roleName: name });
+    assert.throws(
+      () => deployController(target, reuse.run),
+      /cannot use the controller task role/u,
+    );
+    assert.ok(!reuse.steps.includes("prepare"));
+  }
+  let id = "AROAEXAMPLEHOST000001";
+  const replaced = fixture({
+    controllerRoleId: () => id,
+    afterPrepare: () => {
+      id = "AROAEXAMPLEHOST000002";
+    },
+  });
+  assert.throws(
+    () => deployController(target, replaced.run),
+    /controller role identity changed/u,
+  );
+  assert.ok(replaced.steps.includes("delete-exact-change-set"));
+  assert.ok(!replaced.steps.includes("execute"));
+});
+
 test("explicit Fargate evidence reaches the deployment artifact after early validation", () => {
   const evidence = JSON.stringify({
     profiles: {
       "linux-shell": {
         image: `runner@sha256:${"a".repeat(64)}`,
+        taskRoleId: "AROAEXAMPLETASK000001",
+        executionRoleId: "AROAEXAMPLEEXEC000001",
         entryPoint: ["/opt/scaleset/RunnerBootstrap"],
         command: ["fargate", "/opt/scaleset/fargate-bootstrap.json"],
       },
     },
   });
+  const overlap = fixture({ controllerRoleId: () => "AROAEXAMPLETASK000001" });
+  assert.throws(
+    () =>
+      deployController(
+        { compiled: candidate, generation: "2", fargatePreflight: evidence },
+        overlap.run,
+      ),
+    /SCALESET_FARGATE_PREFLIGHT is invalid/u,
+  );
+  assert.ok(!overlap.steps.includes("prepare"));
+
   const cloud = fixture({ expectedFargatePreflight: evidence });
   deployController(
     { compiled: candidate, generation: "2", fargatePreflight: evidence },

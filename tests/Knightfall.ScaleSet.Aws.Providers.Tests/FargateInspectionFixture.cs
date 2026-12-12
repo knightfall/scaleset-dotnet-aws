@@ -38,7 +38,7 @@ internal sealed class FargateInspectionFixture : IDisposable
     internal static readonly DateTimeOffset Now = new(2050, 1, 1, 0, 0, 0, TimeSpan.Zero);
     internal static readonly FargateContainerApproval Approval = new(
         "111122223333.dkr.ecr.ap-southeast-2.amazonaws.com/runner@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-        ["/app/runner-bootstrap"], ["run"]);
+        ["/app/runner-bootstrap"], ["run"], TaskRoleId: TaskRoleId, ExecutionRoleId: ExecutionRoleId);
 
     private readonly AwsWireTransport _wire;
     private readonly AmazonECSClient _ecs;
@@ -59,7 +59,7 @@ internal sealed class FargateInspectionFixture : IDisposable
         var network = _wire.Configure(new AmazonEC2Config());
         network.AuthenticationRegion = Region;
         _network = new AmazonEC2Client(AwsWireTransport.Credentials, network);
-        Inspector = new FargateProfileInspector(_ecs, _iam, new FargateNetworkReader(_network), _clock);
+        Inspector = new FargateProfileInspector(_ecs, _iam, new FargateNetworkReader(_network), _clock, _ => Task.FromResult<FargateControllerCaller?>(Caller));
     }
 
     internal FargateProfileInspector Inspector { get; }
@@ -90,6 +90,11 @@ internal sealed class FargateInspectionFixture : IDisposable
     internal string SubnetVpc { get; set; } = Vpc;
     internal string GroupVpc { get; set; } = Vpc;
     internal bool WrongIamArn { get; set; }
+    internal string CurrentTaskRoleId { get; set; } = TaskRoleId;
+    internal string CurrentExecutionRoleId { get; set; } = ExecutionRoleId;
+    internal FargateControllerCaller? Caller { get; set; } = ControllerCaller();
+    internal static FargateControllerCaller ControllerCaller(string name = "controller", string id = "AROAEXAMPLEHOST000001") =>
+        new(Account, $"arn:aws:sts::{Account}:assumed-role/{name}/controller-session", id + ":controller-session");
 
     internal static async Task<RuntimeConfiguration> ConfigurationAsync(CancellationToken cancellationToken,
         bool fargate = true, bool dryRun = false, bool inspectAws = false, bool createRunnerCluster = false,
@@ -206,7 +211,7 @@ internal sealed class FargateInspectionFixture : IDisposable
 
     private string Role(string name)
     {
-        string id = name == TaskRoleName ? TaskRoleId : ExecutionRoleId;
+        string id = name == TaskRoleName ? CurrentTaskRoleId : CurrentExecutionRoleId;
         string arn = $"arn:aws:iam::{Account}:role/{(WrongIamArn ? "wrong/" : "")}{name}";
         return $$"""
             <GetRoleResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/"><GetRoleResult><Role>

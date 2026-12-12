@@ -141,6 +141,8 @@ function actions(template: Template) {
 }
 
 const shellApproval = {
+  taskRoleId: "AROAEXAMPLETASK000001",
+  executionRoleId: "AROAEXAMPLEEXEC000001",
   image: `111122223333.dkr.ecr.ap-southeast-2.amazonaws.com/runner@sha256:${"a".repeat(64)}`,
   entryPoint: ["/opt/scaleset/RunnerBootstrap"],
   command: ["fargate", "/opt/scaleset/fargate-bootstrap.json"],
@@ -272,6 +274,20 @@ test("HELLO reservations add enabled capacity by role, cap it, and stay disabled
   });
 });
 
+function controllerRoleBinding(template: Template) {
+  const task = Object.values(
+    template.findResources("AWS::ECS::TaskDefinition"),
+  )[0];
+  const [role] = task.Properties.TaskRoleArn["Fn::GetAtt"] as string[];
+  return [
+    { Name: "SCALESET_CONTROLLER_ROLE_NAME", Value: { Ref: role } },
+    {
+      Name: "SCALESET_CONTROLLER_ROLE_ID",
+      Value: { "Fn::GetAtt": [role, "RoleId"] },
+    },
+  ];
+}
+
 test("explicit Fargate preflight changes only the controller task definition environment", () => {
   const config = fixture("mixed-ec2-fargate");
   const raw = JSON.stringify(
@@ -292,6 +308,7 @@ test("explicit Fargate preflight changes only the controller task definition env
             Value: config.runtime.spec.aws.account,
           },
           { Name: "SCALESET_FARGATE_PREFLIGHT", Value: raw },
+          ...controllerRoleBinding(configuredTemplate),
         ],
       }),
     ]),
@@ -345,6 +362,7 @@ test("refreshable Fargate quota grants the controller only one same-account S3 o
             Value: config.runtime.spec.aws.account,
           },
           { Name: "SCALESET_FARGATE_PREFLIGHT", Value: raw },
+          ...controllerRoleBinding(template),
         ],
       }),
     ]),
@@ -465,6 +483,17 @@ test("Fargate preflight rejects invalid or oversized JSON without reflecting inp
   const approved = { profiles: { "linux-shell": shellApproval } };
   const sentinel = "unexpected-value-must-stay-private";
   const invalid = [
+    ...[
+      { taskRoleId: undefined },
+      { executionRoleId: undefined },
+      { executionRoleId: shellApproval.taskRoleId },
+      { taskRoleId: sentinel },
+      { taskRoleId: shellApproval.taskRoleId + "\n" },
+    ].map((change) =>
+      JSON.stringify({
+        profiles: { "linux-shell": { ...shellApproval, ...change } },
+      }),
+    ),
     JSON.stringify({ ...approved, secrets: sentinel }),
     JSON.stringify({
       profiles: {
@@ -942,6 +971,13 @@ test("mixed launch policies bind each EC2 template to its network and each Farga
   assert.deepEqual(
     new Set(passRole),
     new Set([
+      {
+        Action: "iam:PassRole",
+        Effect: "Deny",
+        Resource: Object.values(
+          template.findResources("AWS::ECS::TaskDefinition"),
+        )[0].Properties.TaskRoleArn,
+      },
       {
         Action: "iam:PassRole",
         Resource: [

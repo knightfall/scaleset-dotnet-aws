@@ -9,7 +9,10 @@ import {
   decodeConfiguration,
   validateRuntime,
 } from "../config/compiler.ts";
-import { awsPartition } from "../config/semantics.ts";
+import {
+  awsPartition,
+  requireSeparateControllerRole,
+} from "../config/semantics.ts";
 import { synthesizeController } from "./controller-stack.ts";
 import { resolveControllerTelemetry } from "./controller-telemetry.ts";
 import {
@@ -29,7 +32,7 @@ import {
   saveAttempt,
 } from "./deployment-recovery.ts";
 import type { DeploymentAttempt } from "./deployment-recovery.ts";
-import { validateFargatePreflight } from "./fargate-preflight.ts";
+import { validateFargatePreflight, validRoleId } from "./fargate-preflight.ts";
 import { resolveImportedEncryption } from "./imported-encryption.ts";
 import {
   runtimeCopySource,
@@ -516,6 +519,79 @@ export function deployController(
       }
     }
 
+    let checkedRoleId: string | undefined;
+    function checkControllerRole(stackId: string) {
+      if (
+        runtime.spec.mode !== "active" ||
+        !runtime.spec.profiles.some(
+          ({ state, provisioner }) =>
+            state !== "disabled" && provisioner.type === "fargate",
+        )
+      )
+        return;
+      const resources = object(artifact.template.Resources);
+      const tasks = Object.values(resources)
+        .map(object)
+        .filter(({ Type }) => Type === "AWS::ECS::TaskDefinition");
+      if (tasks.length !== 1)
+        throw new Error("Expected one controller task definition.");
+      const ref = object(object(tasks[0].Properties).TaskRoleArn)["Fn::GetAtt"];
+      if (
+        !Array.isArray(ref) ||
+        ref.length !== 2 ||
+        typeof ref[0] !== "string" ||
+        ref[1] !== "Arn" ||
+        object(resources[ref[0]]).Type !== "AWS::IAM::Role"
+      ) {
+        throw new Error("The controller task role is not bound to this stack.");
+      }
+      const detail = object(
+        awsObject(
+          "Controller task role lookup",
+          "cloudformation",
+          "describe-stack-resource",
+          "--stack-name",
+          stackId,
+          "--logical-resource-id",
+          ref[0],
+        ).StackResourceDetail,
+      );
+      if (
+        detail.StackId !== stackId ||
+        detail.LogicalResourceId !== ref[0] ||
+        detail.ResourceType !== "AWS::IAM::Role"
+      ) {
+        throw new Error(
+          "The existing controller task role could not be identified.",
+        );
+      }
+      const roleName = field(detail, "PhysicalResourceId");
+      requireSeparateControllerRole(runtime, roleName);
+      const role = object(
+        awsObject(
+          "Controller role identity check",
+          "iam",
+          "get-role",
+          "--role-name",
+          roleName,
+        ).Role,
+      );
+      const roleId = field(role, "RoleId");
+      if (
+        role.RoleName !== roleName ||
+        role.Arn !==
+          `arn:${awsPartition(region)}:iam::${account}:role/${roleName}` ||
+        !validRoleId(roleId) ||
+        (checkedRoleId !== undefined && checkedRoleId !== roleId)
+      ) {
+        throw new Error(
+          "The controller role identity changed or could not be verified.",
+        );
+      }
+      validateFargatePreflight(runtime, target.fargatePreflight, roleId);
+      checkedRoleId = roleId;
+    }
+
     let checkRetirement: (() => void) | undefined;
     const base =
       prior && stableStackStatuses.has(field(prior, "StackStatus"))
@@ -607,6 +683,7 @@ export function deployController(
         );
       }
       checkRetirement = () => {
+        checkControllerRole(field(prior, "StackId"));
         commandResult(
           run("dotnet", [
             "run",

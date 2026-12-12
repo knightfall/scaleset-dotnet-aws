@@ -44,13 +44,15 @@ dotnet /app/Knightfall.ScaleSet.Aws.Controller.dll preflight table --config /run
 dotnet /app/Knightfall.ScaleSet.Aws.Controller.dll preflight clock --config /runtime.json --sha256 "$runtime_sha256"
 ```
 
-Set `SCALESET_FARGATE_PREFLIGHT` when invoking the CDK synthesis or deployment entry point to supply runner approvals and a quota evidence source. CDK copies the nonsecret JSON to the controller task. This example uses the `linux-shell` profile and its approved task definition. Replace the example image, exact argument and mount arrays, and S3 source with the approved values for your deployment.
+Set `SCALESET_FARGATE_PREFLIGHT` when invoking the CDK synthesis or deployment entry point to supply runner approvals and a quota evidence source. CDK copies the nonsecret JSON to the controller task. This example uses the `linux-shell` profile and its approved task definition. Replace the example image, task and execution role IDs, exact argument and mount arrays, and S3 source with the approved values for your deployment.
 
 ```sh
 export SCALESET_FARGATE_PREFLIGHT='{
   "profiles": {
     "linux-shell": {
       "image": "111122223333.dkr.ecr.ap-southeast-2.amazonaws.com/runner@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "taskRoleId": "AROAEXAMPLETASK000001",
+      "executionRoleId": "AROAEXAMPLEEXEC000001",
       "entryPoint": ["/opt/scaleset/RunnerBootstrap"],
       "command": ["fargate", "/opt/scaleset/fargate-bootstrap.json"],
       "scratchMountPaths": ["/work"]

@@ -60,10 +60,13 @@ internal static class ActiveControllerRuntime
         var fargateKeys = configured.Where(profile => profile.Provisioner.Type == RunnerProvisionerType.Fargate)
             .Select(profile => new LifecycleProfile(deployment, profile.Id)).ToArray();
         var iam = clients.Iam();
+        string? roleName = fargateKeys.Length == 0 ? null : Environment.GetEnvironmentVariable("SCALESET_CONTROLLER_ROLE_NAME");
+        string? roleId = fargateKeys.Length == 0 ? null : Environment.GetEnvironmentVariable("SCALESET_CONTROLLER_ROLE_ID");
         var fargateInspector = fargateKeys.Length != 0
-            ? new FargateProfileInspector(ecs, iam, new FargateNetworkReader(clients.Ec2Network()), clock) : null;
+            ? new FargateProfileInspector(ecs, iam, new FargateNetworkReader(clients.Ec2Network()), clock,
+                clients.FargateCallerReader(observation.TaskArn, roleName, roleId)) : null;
         var fargateEvidence = fargateInspector is null ? null : FargateRuntimeEvidence.Load(configuration,
-            Environment.GetEnvironmentVariable(FargateRuntimeEvidence.EnvironmentVariable));
+            Environment.GetEnvironmentVariable(FargateRuntimeEvidence.EnvironmentVariable), roleName, roleId);
         using var fargateQuota = fargateEvidence is null ? null : new FargateQuotaReader(configuration.Aws, fargateEvidence,
             fargateEvidence.QuotaSource is null ? null : clients.S3(), clock);
         using var fargateLaunchGate = new SemaphoreSlim(1);

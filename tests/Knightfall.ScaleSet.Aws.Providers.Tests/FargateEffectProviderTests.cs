@@ -22,6 +22,92 @@ public sealed class FargateEffectProviderTests
         Profile, FirstAllocation.ToString("D"), "v1");
 
     [Fact]
+    public void ControllerCredentialsMustMatchTheDeployedRoleAndExactRunningTask()
+    {
+        const string session = "0123456789abcdef0123456789abcdef";
+        const string id = "AROAEXAMPLEHOST000001";
+        const string taskArn = "arn:aws:ecs:" + Region + ":" + Account + ":task/host/" + session;
+        var caller = new FargateControllerCaller(Account, $"arn:aws:sts::{Account}:assumed-role/controller/{session}", $"{id}:{session}");
+
+        Assert.True(caller.MatchesTask(taskArn, "controller", id));
+        Assert.False(caller.MatchesTask(taskArn, "other", id));
+        Assert.False(caller.MatchesTask(taskArn, "controller", "AROAEXAMPLEHOST000002"));
+        Assert.False(caller.MatchesTask(taskArn, null, id));
+        Assert.False(caller.MatchesTask(taskArn, "controller", null));
+        Assert.False(caller.MatchesTask(taskArn[..^1] + "a", "controller", id));
+        Assert.False(ControllerCaller().MatchesTask(taskArn, "controller", id));
+        Assert.DoesNotContain(id, caller.ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("same-task-name")]
+    [InlineData("same-execution-name")]
+    [InlineData("same-task-id")]
+    [InlineData("same-execution-id")]
+    [InlineData("task-replaced")]
+    [InlineData("execution-replaced")]
+    [InlineData("definition-changed")]
+    [InlineData("missing")]
+    [InlineData("wrong-account")]
+    [InlineData("wrong-partition")]
+    [InlineData("wrong-session")]
+    [InlineData("non-role")]
+    public async Task RevalidatesTheControllerAndBothApprovedRolesBeforeSendAndReplay(string change)
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var aws = new FargateInspectionFixture();
+        var configuration = await ConfigurationAsync(token);
+        var adapter = aws.Inspector.CreateEffectProvider(configuration, Scope, Approval);
+        var launch = Launch();
+        Assert.True((await adapter.CheckAsync(launch, Catalog, token))?.Eligible);
+        switch (change)
+        {
+            case "same-task-name": aws.Caller = ControllerCaller(TaskRoleName); break;
+            case "same-execution-name": aws.Caller = ControllerCaller(ExecutionRoleName.ToUpperInvariant()); break;
+            case "same-task-id": aws.Caller = ControllerCaller(id: TaskRoleId); break;
+            case "same-execution-id": aws.Caller = ControllerCaller(id: ExecutionRoleId); break;
+            case "task-replaced": aws.CurrentTaskRoleId = "AROAEXAMPLENEW0000001"; break;
+            case "execution-replaced": aws.CurrentExecutionRoleId = "AROAEXAMPLENEW0000002"; break;
+            case "definition-changed": aws.TaskDefinition["taskRoleArn"] = "arn:aws:iam::" + Account + ":role/controller"; break;
+            case "missing": aws.Caller = null; break;
+            case "wrong-account": aws.Caller = ControllerCaller() with { Account = "999999999999" }; break;
+            case "wrong-partition": aws.Caller = ControllerCaller() with { Arn = $"arn:aws-cn:sts::{Account}:assumed-role/controller/controller-session" }; break;
+            case "wrong-session": aws.Caller = ControllerCaller() with { UserId = "AROAEXAMPLEHOST000001:other" }; break;
+            case "non-role": aws.Caller = ControllerCaller() with { Arn = $"arn:aws:iam::{Account}:user/controller" }; break;
+        }
+
+        Assert.Null(await adapter.SendAsync(launch, Attempt(Now), token));
+        Assert.False((await adapter.CheckReplayAsync(launch, Catalog, token))?.Eligible);
+        var check = await aws.Inspector.ResolvePreflightAsync(configuration, Profile, Approval, token);
+        Assert.Equal(FargatePreflightStatus.RoleMismatch, check.Status);
+        Assert.Null(check.Task);
+        Assert.DoesNotContain("AROA", check.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(aws.Requests, request => Operation(request) == "RunTask");
+    }
+
+    [Fact]
+    public async Task AFinalIdentityReadCannotExtendTheSendDeadline()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var aws = new FargateInspectionFixture();
+        var adapter = await AdapterAsync(aws, token);
+        var attempt = Attempt(Now);
+        aws.BeforeRespondAsync = (request, _) =>
+        {
+            if (Operation(request) == "GetRole")
+            {
+                aws.UtcNow = attempt.Deadline;
+            }
+            return Task.CompletedTask;
+        };
+
+        Assert.Null(await adapter.SendAsync(Launch(), attempt, token));
+
+        Assert.Equal(attempt.Deadline, aws.UtcNow);
+        Assert.DoesNotContain(aws.Requests, request => Operation(request) == "RunTask");
+    }
+
+    [Fact]
     public async Task PlanningUsesVerifiedSubnetChoicesAndAStableAllocationScopedToken()
     {
         var token = TestContext.Current.CancellationToken;
@@ -205,15 +291,16 @@ public sealed class FargateEffectProviderTests
         Assert.Null(await adapter.SendAsync(launch, attempt, token));
         AssertApplied(Assert.IsType<EffectEvidence>(await adapter.ObserveAsync(launch, attempt, token)), launch, ExecutorResourceState.Running);
 
-        string[] expectedCommands = ["RunTask", "DescribeClusters", "ListTasks", "ListTasks", "DescribeTasks"];
+        string[] expectedCommands = ["DescribeTaskDefinition", "GetRole", "GetRole", "RunTask",
+            "DescribeClusters", "ListTasks", "ListTasks", "DescribeTasks"];
         Assert.Equal(expectedCommands, aws.Requests.Select(Operation));
-        var first = Body(aws.Requests[2]);
+        var first = Body(aws.Requests[^3]);
         Assert.Equal(FargateProfileInspector.StartedBy(FirstAllocation), first.GetProperty("startedBy").GetString());
         Assert.False(first.TryGetProperty("desiredStatus", out _));
-        var stopped = Body(aws.Requests[3]);
+        var stopped = Body(aws.Requests[^2]);
         Assert.Equal("STOPPED", stopped.GetProperty("desiredStatus").GetString());
         Assert.False(stopped.TryGetProperty("startedBy", out _));
-        AssertExactDescribe(aws.Requests[4]);
+        AssertExactDescribe(aws.Requests[^1]);
     }
 
     [Fact]

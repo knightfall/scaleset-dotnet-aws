@@ -457,8 +457,24 @@ function verifyTemplate(
     ...queues.flags,
   ]);
 
+  const statements = policyForRole(template, taskRole);
+  const selfPass = statements.filter(
+    ({ Effect, Action }) => Effect === "Deny" && Action === "iam:PassRole",
+  );
+  assert.deepEqual(
+    selfPass,
+    active && fgt.length > 0
+      ? [
+          {
+            Effect: "Deny",
+            Action: "iam:PassRole",
+            Resource: roleArn,
+          },
+        ]
+      : [],
+  );
   verifyTaskRole(
-    policyForRole(template, taskRole),
+    statements.filter((statement) => !selfPass.includes(statement)),
     spec,
     template,
     ec2,

@@ -42,7 +42,7 @@ public sealed class FargateNativeHandoffTests
         var profile = Assert.Single(runtime.Profiles);
         var catalog = Assert.IsType<CatalogProfile>(await aws.Store.ReadCatalogProfileAsync(aws.Profile, token));
         Assert.Equal(CatalogProfileState.Active, catalog.State);
-        var approved = new Dictionary<string, FargateContainerApproval>(StringComparer.Ordinal) { [profile.Id] = FargateNativeFixture.Approval };
+        var approved = new Dictionary<string, FargateContainerApproval>(StringComparer.Ordinal) { [profile.Id] = aws.Approval };
         var evidence = new FargateRuntimeEvidence(approved.ToFrozenDictionary(StringComparer.Ordinal), null);
         using var quota = new FargateQuotaReader(runtime.Aws, evidence, null, aws.Clock);
         using var launchGate = new SemaphoreSlim(0, 1);
@@ -138,7 +138,7 @@ public sealed class FargateNativeHandoffTests
             aws.Clock.Now = started.AddSeconds(profile.Capacity.StartupTimeoutSeconds);
         }
         var catalog = Assert.IsType<CatalogProfile>(await aws.Store.ReadCatalogProfileAsync(aws.Profile, token));
-        var approved = new Dictionary<string, FargateContainerApproval>(StringComparer.Ordinal) { [profile.Id] = FargateNativeFixture.Approval };
+        var approved = new Dictionary<string, FargateContainerApproval>(StringComparer.Ordinal) { [profile.Id] = aws.Approval };
         var evidence = new FargateRuntimeEvidence(approved.ToFrozenDictionary(StringComparer.Ordinal), null);
         using var quota = new FargateQuotaReader(runtime.Aws, evidence, null, aws.Clock);
         using var launchGate = new SemaphoreSlim(1);

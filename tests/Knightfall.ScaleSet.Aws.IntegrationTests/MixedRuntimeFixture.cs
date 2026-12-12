@@ -32,6 +32,9 @@ internal sealed class MixedRuntimeFixture : IAsyncDisposable
 
     private readonly DirectoryInfo _workspace = Directory.CreateTempSubdirectory("scaleset-mixed-");
     private readonly List<IDisposable> _seedFixtures = [];
+    private FargateNativeFixture _host = null!;
+    internal Role ControllerRole => _host.TaskRole;
+    internal Dictionary<string, SessionAWSCredentials> ControllerSessions { get; } = new(StringComparer.Ordinal);
 
     private MixedRuntimeFixture(MixedControllerCloud cloud, MiniStackTable table)
     {
@@ -109,6 +112,7 @@ internal sealed class MixedRuntimeFixture : IAsyncDisposable
 
         var host = await FargateNativeFixture.CreateAsync(token);
         _seedFixtures.Add(host);
+        _host = host;
         var hostProvisioner = Assert.IsType<FargateProvisionerConfiguration>(host.Configuration.Profiles[0].Provisioner);
         var hostNetwork = host.Configuration.Networks[hostProvisioner.Network];
         using var ecs = new AmazonECSClient(MixedControllerCloud.Credentials, Native<AmazonECSConfig>());
@@ -190,7 +194,7 @@ internal sealed class MixedRuntimeFixture : IAsyncDisposable
                 provisioner["bootstrapRoleArn"] = fargateProfile.BootstrapRoleArn;
                 provisioner["executionRoleArn"] = fargateProfile.ExecutionRoleArn;
                 roleId = source.TaskRole.RoleId;
-                approvals.Add(id, FargateNativeFixture.Approval with { ScratchMountPaths = [] });
+                approvals.Add(id, source.Approval with { ScratchMountPaths = [] });
             }
 
             // These secrets and HTTPS tenants are isolated traffic within the test process.
@@ -240,8 +244,12 @@ internal sealed class MixedRuntimeFixture : IAsyncDisposable
     private static string CaptureSecond(DateTimeOffset instant) =>
         instant.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
 
-    internal Task<string> StartControllerTaskAsync(CancellationToken token) =>
-        Cloud.StartControllerTaskAsync(ControllerCluster, ControllerDefinition, ControllerSubnet, token);
+    internal async Task<string> StartControllerTaskAsync(CancellationToken token)
+    {
+        string task = await Cloud.StartControllerTaskAsync(ControllerCluster, ControllerDefinition, ControllerSubnet, token);
+        ControllerSessions.Add(task, await _host.AssumeTaskAsync(task, token));
+        return task;
+    }
 
     internal Task<string> StartUnrelatedServiceTaskAsync(CancellationToken token) =>
         Cloud.StartControllerTaskAsync(ControllerCluster, ControllerDefinition, ControllerSubnet, token, "service:unrelated-fixture");

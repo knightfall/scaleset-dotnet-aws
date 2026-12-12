@@ -26,7 +26,8 @@ internal sealed partial class FargateRuntimeEvidence(
 
     internal FargateContainerApproval? ForProfile(string profileId) => profiles.GetValueOrDefault(profileId);
 
-    internal static FargateRuntimeEvidence Load(RuntimeConfiguration configuration, string? value)
+    internal static FargateRuntimeEvidence Load(RuntimeConfiguration configuration, string? value,
+        string? controllerRoleName = null, string? controllerRoleId = null)
     {
         if (value is null)
         {
@@ -49,7 +50,14 @@ internal sealed partial class FargateRuntimeEvidence(
 
         var enabled = configuration.Profiles.Where(profile => profile.State != RunnerProfileState.Disabled &&
             profile.Provisioner.Type == RunnerProvisionerType.Fargate).Select(profile => profile.Id).ToFrozenSet(StringComparer.Ordinal);
+        if (controllerRoleName is not null && configuration.Profiles.Any(profile =>
+            enabled.Contains(profile.Id) && profile.Provisioner is FargateProvisionerConfiguration runner &&
+            FargateControllerCaller.SharesRunnerRole(runner, controllerRoleName)))
+        {
+            throw InvalidEvidence();
+        }
         if (approvals.Any(pair => !enabled.Contains(pair.Key) || pair.Value is not { } approval ||
+            !approval.HasDistinctRolePins || approval.TaskRoleId == controllerRoleId || approval.ExecutionRoleId == controllerRoleId ||
             string.IsNullOrWhiteSpace(approval.Image) || approval.EntryPoint.IsDefault || approval.Command.IsDefault))
         {
             throw InvalidEvidence();

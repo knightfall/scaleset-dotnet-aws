@@ -213,6 +213,16 @@ export function grantFargate(
   active: boolean,
 ) {
   if (profiles.length === 0) return;
+  if (active) {
+    // The role's physical ARN is only available once CloudFormation creates it.
+    role.addToPolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.DENY,
+        actions: ["iam:PassRole"],
+        resources: [role.roleArn],
+      }),
+    );
+  }
   regionalReads(role, [
     "ecs:DescribeTaskDefinition",
     "ecs:ListAccountSettings",
