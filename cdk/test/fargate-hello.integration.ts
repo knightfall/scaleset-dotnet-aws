@@ -11,7 +11,22 @@ import {
 const endpoint = process.env.SCALESET_MINISTACK_ENDPOINT ?? "";
 assert.match(endpoint, /^http:\/\/127\.0\.0\.1:[0-9]+$/u);
 type Item = Record<string, { S?: string; N?: string }>;
-type Reply = { Attributes?: Item; Item?: Item; __type?: string };
+type StreamRecord = {
+  eventName: string;
+  dynamodb: { Keys: Item; NewImage: Item };
+};
+type Reply = {
+  Attributes?: Item;
+  Item?: Item;
+  __type?: string;
+  TableDescription?: { LatestStreamArn?: string };
+  StreamDescription?: {
+    Shards: { ShardId: string }[];
+    LastEvaluatedShardId?: string;
+  };
+  ShardIterator?: string;
+  Records?: StreamRecord[];
+};
 type Request = Record<string, unknown>;
 const { createStreamHandler } = createRequire(import.meta.url)(
   "../lib/infrastructure/hello-ingress.cjs",
@@ -22,8 +37,7 @@ const account = "111122223333";
 const roleName = "no-docker";
 const inbox = "hello-admission";
 const tableName = "hello-lifecycle";
-const stream =
-  "arn:aws:dynamodb:ap-southeast-2:111122223333:table/hello-admission/stream/fixture";
+let stream: string;
 const start = Date.UTC(2035, 0, 17);
 const util = {
   base64Encode: (value: string) => {
@@ -35,13 +49,17 @@ const util = {
   parseJson: JSON.parse,
 };
 
-async function database(action: string, request: Request): Promise<Reply> {
+async function database(
+  action: string,
+  request: Request,
+  service = "DynamoDB",
+): Promise<Reply> {
   const response = await fetch(endpoint, {
     method: "POST",
     redirect: "error",
     headers: {
       "Content-Type": "application/x-amz-json-1.0",
-      "X-Amz-Target": "DynamoDB_20120810." + action,
+      "X-Amz-Target": service + "_20120810." + action,
     },
     body: JSON.stringify(request),
   });
@@ -161,8 +179,16 @@ before(async () => {
     [inbox, ["principal"]],
     [tableName, ["PK", "SK"]],
   ] as const) {
-    await database("CreateTable", {
+    const reply = await database("CreateTable", {
       TableName,
+      ...(TableName === inbox
+        ? {
+            StreamSpecification: {
+              StreamEnabled: true,
+              StreamViewType: "NEW_IMAGE",
+            },
+          }
+        : {}),
       BillingMode: "PAY_PER_REQUEST",
       AttributeDefinitions: keys.map((AttributeName) => ({
         AttributeName,
@@ -173,12 +199,70 @@ before(async () => {
         KeyType: index ? "RANGE" : "HASH",
       })),
     });
+    if (TableName === inbox) {
+      assert.ok(reply.TableDescription?.LatestStreamArn);
+      stream = reply.TableDescription.LatestStreamArn;
+    }
   }
 });
 
+// Read the small loopback stream from its beginning. Only Lambda filtering
+// and one-record delivery are simulated in the burst test.
+async function streamRecords(items: Item[]) {
+  const expected = new Set(items.map((item) => item.principal.S));
+  const service = "DynamoDBStreams";
+  const { StreamDescription } = await database(
+    "DescribeStream",
+    { StreamArn: stream },
+    service,
+  );
+  assert.ok(StreamDescription?.Shards.length);
+  assert.ok(!StreamDescription.LastEvaluatedShardId);
+  const records: StreamRecord[] = [];
+  for (const { ShardId } of StreamDescription.Shards) {
+    const { ShardIterator } = await database(
+      "GetShardIterator",
+      {
+        StreamArn: stream,
+        ShardId,
+        ShardIteratorType: "TRIM_HORIZON",
+      },
+      service,
+    );
+    assert.ok(ShardIterator);
+    const { Records } = await database(
+      "GetRecords",
+      { ShardIterator, Limit: 100 },
+      service,
+    );
+    assert.ok(Records && Records.length < 100);
+    records.push(
+      ...Records.filter((row) => expected.has(row.dynamodb.Keys.principal.S)),
+    );
+  }
+  return records;
+}
+
+async function firstDeliveries(items: Item[]) {
+  const records = await streamRecords(items);
+  assert.equal(records.length, items.length);
+  return items.map((item) => {
+    const record = records.find(
+      (row) => row.dynamodb.Keys.principal.S === item.principal.S,
+    );
+    assert.ok(record);
+    assert.equal(record.eventName, "INSERT");
+    assert.deepEqual(record.dynamodb.NewImage, item);
+    assert.equal(record.dynamodb.NewImage.state.S, "pending");
+    return { Records: [{ ...record, eventSourceARN: stream }] };
+  });
+}
+
 const brokerOptions = {
   inbox,
-  stream,
+  get stream() {
+    return stream;
+  },
   tableName,
   account,
   roleName,
@@ -216,18 +300,17 @@ test(
     }
     const initial = await submit(1);
     assert.equal(status({ Attributes: initial }, now), 202);
-    const held = broker(insert(initial));
+    const [first] = await firstDeliveries([initial]);
+    const held = broker(first);
     try {
       await Promise.race([
         entered.promise,
         held.then(() => assert.fail("broker skipped the first registration")),
       ]);
-      // Model the documented stream contract. Only the first insert produces an
-      // event. Verify each real UpdateItem result is unchanged under replay.
       const peers = await Promise.all(
         Array.from({ length: 9 }, (_, index) => submit(index + 2)),
       );
-      const registrations = peers.map((item) => broker(insert(item)));
+      const registrations = (await firstDeliveries(peers)).map(broker);
       for (let tick = 1; tick <= 40; tick++) {
         now = start + tick * 50;
         assert.deepEqual(await submit(1), initial);
@@ -242,6 +325,13 @@ test(
         );
         assert.deepEqual(await submit(id), receipt);
       }
+      const observed = await streamRecords([initial, ...peers]);
+      const pending = observed.filter(
+        ({ dynamodb }) => dynamodb.NewImage.state.S === "pending",
+      );
+      assert.equal(pending.length, 10);
+      assert.ok(pending.every((record) => record.eventName === "INSERT"));
+      assert.equal(observed.length, 19); // ten registrations and nine receipts
       assert.ok(now - start < 25000);
       assert.equal(status({ Attributes: await submit(1) }, now), 202);
       await assert.rejects(database("UpdateItem", submission(2, now, 11)), {
@@ -268,8 +358,12 @@ test(
     const accepted = await submit(1);
     assert.equal(status({ Attributes: accepted }, now), 204);
     now += 5000;
-    await broker(insert(initial));
+    await broker(first);
     assert.deepEqual(await submit(1), accepted);
+    assert.deepEqual(
+      (await streamRecords([initial])).map((record) => record.eventName),
+      ["INSERT", "MODIFY"],
+    );
     assert.equal(writes, 10);
     assert.equal(
       status({ Attributes: accepted }, Number(accepted.validUntil.N)),
