@@ -16,6 +16,7 @@ assembly="$(dirname "$project")/bin/Release/net10.0/Knightfall.ScaleSet.Aws.Cont
 archive="$output/scaleset-aws-controller-$rid.tar.gz"
 tag="git-$(git rev-parse HEAD)-$rid"
 
+python3 .github/release/check_sdk.py
 dotnet restore "$test_project" --locked-mode
 dotnet build "$test_project" --configuration Release --no-restore
 dotnet test --project "$test_project" --configuration Release --no-build

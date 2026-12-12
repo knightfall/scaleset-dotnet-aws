@@ -85,7 +85,10 @@ CA/mTLS transport are not supported by this SDK baseline.
 
 ## Build and test
 
-Run the checks with the pinned .NET SDK, Node and npm installed.
+Use the stable .NET SDK 10.0.405 or a later patch in the 10.0.4xx feature
+band, plus the pinned Node and npm versions. CI and the native candidate
+build check the resolved SDK before restore. The [December servicing update](https://devblogs.microsoft.com/dotnet/dotnet-and-dotnet-framework-december-2026-servicing-updates/)
+includes an SDK-only NuGet client security fix.
 
 ```sh
 make check
