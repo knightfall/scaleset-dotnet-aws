@@ -126,6 +126,8 @@ Bring the failure to the maintainer with the sanitized check result.
 
 ## Select a verified candidate
 
+Record the source, hosted controls, native evidence and outstanding holds in the [qualification record](../qualification-record.md). Keep publication on hold while a required check is pending or failed.
+
 Every push to `main` builds both native architectures. A manual dispatch on `main` can refresh candidate evidence. Pull requests into `main` trigger the two native jobs for controller source, dependency and build configuration, embedded schemas, configuration and Core test fixtures, and the image/release helpers. A documentation-only PR does not request these builds. The PR jobs select and verify the event's exact head repository and commit with read-only checkout. A fork may need maintainer approval to run. PR artifacts are review evidence. The sealing job runs only for the canonical repository on `refs/heads/main` outside pull requests. Local fork fixtures verify source selection and refusal of a different head. Qualifying GitHub's hosted fork token, approval, and both runner pools remains a separate check. [GitHub pull request events and fork restrictions](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
 
 1. Select a commit on `main` whose [CI push run](https://github.com/knightfall/scaleset-dotnet-aws/actions/workflows/ci.yml) passed. Review the changes and qualification notes. Choose a `vMAJOR.MINOR.PATCH` tag, with an optional prerelease suffix such as `-alpha.1`.

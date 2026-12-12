@@ -1,6 +1,6 @@
 # Controller operator runbook
 
-Use one AWS account and Region per deployment. Start with the [profile binding template and checks](profile-bindings.md) and record the target evidence in the [qualification checklist](emulator-boundaries.md). The commands under **Prepare the artifacts** can run locally. The ECR, AWS preflight, apply, and destroy commands are for the operator of the qualified target environment.
+Use one AWS account and Region per deployment. Start with the [profile binding template and checks](profile-bindings.md) and the [target checks](emulator-boundaries.md). Capture results in a private copy of the [qualification record](qualification-record.md). The commands under **Prepare the artifacts** can run locally. The ECR, AWS preflight, apply, and destroy commands are for the operator of the qualified target environment.
 
 ## Prepare the artifacts
 
