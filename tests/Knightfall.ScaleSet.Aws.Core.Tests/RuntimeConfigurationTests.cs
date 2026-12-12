@@ -95,7 +95,7 @@ public sealed class RuntimeConfigurationTests
                 AssertProfile(profile, "linux-ec2-docker", "Linux-EC2", ["linux-ec2-docker"], new(0, 12, 600));
                 var runner = Assert.IsType<Ec2ProvisionerConfiguration>(profile.Provisioner);
                 Assert.Equal("lt-0123456789abcdef0", runner.LaunchTemplateId);
-                Assert.Equal(LaunchTemplateAlias.Latest, Assert.IsType<AliasLaunchTemplateVersion>(runner.LaunchTemplateVersion).Name);
+                Assert.Equal("12", Assert.IsType<PinnedLaunchTemplateVersion>(runner.LaunchTemplateVersion).Version);
             },
             profile =>
             {

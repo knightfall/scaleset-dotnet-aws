@@ -92,7 +92,9 @@ public sealed partial class Ec2EffectProvider : IReconciliationEffectProvider, I
         }
         return envelope.Request switch
         {
-            Ec2LaunchEffectRequest request when IsScopedLaunch(request) =>
+            Ec2LaunchEffectRequest request when IsScopedLaunch(request) &&
+                _provisioner.LaunchTemplateVersion is PinnedLaunchTemplateVersion pinned &&
+                pinned.Version == request.LaunchTemplateVersion.ToString(CultureInfo.InvariantCulture) =>
                 await SendLaunchAsync(envelope, request, attempt, cancellationToken).ConfigureAwait(false),
             Ec2TerminateEffectRequest request when IsScopedTermination(request, out string instanceId) =>
                 await SendTerminationAsync(envelope, request, instanceId, cancellationToken).ConfigureAwait(false),
@@ -126,20 +128,12 @@ public sealed partial class Ec2EffectProvider : IReconciliationEffectProvider, I
         {
             return new EffectDispatchPrecondition(envelope.Sha256, envelope.Target, _clock.GetUtcNow(), false);
         }
-        bool matchesVersion = template.VersionNumber == request.LaunchTemplateVersion;
-        if (!matchesVersion && _provisioner.LaunchTemplateVersion is AliasLaunchTemplateVersion)
-        {
-            Ec2Diagnostics.RecordTemplateDrift(_telemetryProfile, "template_version_changed");
-        }
-        bool eligible = matchesVersion &&
+        bool eligible = template.VersionNumber == request.LaunchTemplateVersion &&
             template.InstanceType == request.InstanceType && template.InstanceProfileArn == request.InstanceProfileArn &&
             template.Tenancy == request.Tenancy && template.SecurityGroupIds.Order(StringComparer.Ordinal).SequenceEqual(request.SecurityGroupIds) &&
             template.Subnets.Any(subnet => subnet.SubnetId == request.SubnetId &&
                 subnet.AvailabilityZone == request.AvailabilityZone && subnet.AvailableIpAddresses is > 0);
-        return new EffectDispatchPrecondition(envelope.Sha256, envelope.Target, _clock.GetUtcNow(), eligible)
-        {
-            DefinitivelyObsolete = !matchesVersion && _provisioner.LaunchTemplateVersion is AliasLaunchTemplateVersion,
-        };
+        return new EffectDispatchPrecondition(envelope.Sha256, envelope.Target, _clock.GetUtcNow(), eligible);
     }
 
     private bool IsScopedLaunch(Ec2LaunchEffectRequest request) =>

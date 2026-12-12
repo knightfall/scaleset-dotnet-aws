@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Match, Template } from "aws-cdk-lib/assertions";
 import { compileConfig } from "../../lib/config/compiler.ts";
+import { ConfigValidationError } from "../../lib/config/errors.ts";
 import type {
   Ec2Provisioner,
   EcsClusterConfig,
@@ -37,15 +38,21 @@ const fixture = compileConfig(
 const base = fixture.runtime.spec;
 const { account, region } = base.aws;
 const ecsArn = `arn:aws:ecs:${region}:${account}:`;
-const [alias, pinned] = ec2Profiles(base.profiles);
+const [linux, pinned] = ec2Profiles(base.profiles);
 const fargate = fargateProfiles(base.profiles);
-const defaultAlias: RunnerProfile & { provisioner: Ec2Provisioner } = {
-  ...alias,
-  provisioner: {
-    ...alias.provisioner,
-    launchTemplateVersion: { type: "alias", name: "$Default" },
-  },
-};
+function diagnosticAlias(
+  name: "$Latest" | "$Default",
+): RunnerProfile & { provisioner: Ec2Provisioner } {
+  return {
+    ...linux,
+    provisioner: {
+      ...linux.provisioner,
+      launchTemplateVersion: { type: "alias", name },
+    },
+  };
+}
+const alias = diagnosticAlias("$Latest");
+const defaultAlias = diagnosticAlias("$Default");
 const layouts = {
   "ec2-pinned": [pinned],
   "ec2-latest": [alias],
@@ -1016,6 +1023,7 @@ function verifyBootstrapPolicies(
 
 test("offline deployment synthesis matrix preserves capability and import boundaries", (context) => {
   const counts: Record<string, number> = {};
+  let rejected = 0;
   for (const [name, profiles] of Object.entries(layouts)) {
     counts[name] = 0;
     for (const host of clusterKinds) {
@@ -1027,6 +1035,24 @@ test("offline deployment synthesis matrix preserves capability and import bounda
           for (const mode of modes) {
             for (const disabled of [false, true]) {
               const row = `${name}/${host}/${runners.join("+")}/${table.type}/${mode.mode}/${mode.inspectAws}/${disabled}`;
+              if (
+                mode.mode === "active" &&
+                ec2Profiles(profiles).some(
+                  ({ provisioner }) =>
+                    provisioner.launchTemplateVersion.type === "alias",
+                )
+              ) {
+                assert.throws(
+                  () =>
+                    compileRow(profiles, host, runners, table, mode, disabled),
+                  (error) =>
+                    error instanceof ConfigValidationError &&
+                    error.path.includes("/launchTemplateVersion"),
+                  row,
+                );
+                rejected++;
+                continue;
+              }
               const directory = mkdtempSync(join(tmpdir(), "scaleset-matrix-"));
               try {
                 const compiled = compileRow(
@@ -1068,18 +1094,22 @@ test("offline deployment synthesis matrix preserves capability and import bounda
       }
     }
   }
+  assert.equal(rejected, 208);
+  context.diagnostic(
+    `Rejected ${rejected} active alias layouts before synthesis.`,
+  );
   assert.deepEqual(counts, {
     "ec2-pinned": 24,
-    "ec2-latest": 24,
-    "ec2-default": 24,
+    "ec2-latest": 16,
+    "ec2-default": 16,
     fargate: 216,
     "fargate-single": 72,
     "mixed-pinned-single": 72,
-    "mixed-latest-single": 72,
-    "mixed-default-single": 72,
+    "mixed-latest-single": 48,
+    "mixed-default-single": 48,
     "mixed-pinned": 216,
-    "mixed-latest": 216,
-    "mixed-default": 216,
+    "mixed-latest": 144,
+    "mixed-default": 144,
     "mixed-two-of-each": 216,
   });
   const total = Object.values(counts).reduce((sum, count) => sum + count, 0);

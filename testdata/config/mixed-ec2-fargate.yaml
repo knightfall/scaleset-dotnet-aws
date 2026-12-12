@@ -64,8 +64,8 @@ spec:
         type: ec2
         launchTemplateId: lt-0123456789abcdef0
         launchTemplateVersion:
-          type: alias
-          name: $Latest
+          type: pinned
+          version: '12'
         network: runner-private
         instanceProfileArn: arn:aws:iam::111122223333:instance-profile/runner-linux-bootstrap
         bootstrapRoleArn: arn:aws:iam::111122223333:role/runner-linux-bootstrap

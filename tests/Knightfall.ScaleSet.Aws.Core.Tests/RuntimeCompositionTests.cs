@@ -19,7 +19,7 @@ public sealed class RuntimeCompositionTests
 
     public static TheoryData<string, string[], string[]> ActiveScenarios() => new()
     {
-        { ConfigurationFixtures.Ec2Latest, ["linux-ec2-docker"], [] },
+        { ConfigurationFixtures.Ec2Pinned, ["linux-ec2-build"], [] },
         { ConfigurationFixtures.Fargate, [], ["linux-shell"] },
         { ConfigurationFixtures.Mixed, ["linux-ec2-docker", "linux-ec2-build"], ["linux-shell", "linux-ci-arm"] },
     };
@@ -126,6 +126,23 @@ public sealed class RuntimeCompositionTests
         var draining = spies.For("Fargate inventory").Profiles[0];
         Assert.Equal(RunnerProfileState.Draining, draining.State);
         AssertOutputServices(composition, spies);
+    }
+
+    [Theory]
+    [InlineData("active", "$Latest")]
+    [InlineData("active", "$Default")]
+    [InlineData("draining", "$Latest")]
+    [InlineData("draining", "$Default")]
+    public void AnAliasCannotActivateAnyService(string state, string name)
+    {
+        var json = ConfigurationFixtures.EditRuntime(ConfigurationFixtures.Mixed,
+            ConfigurationEdit.Set("/spec/profiles/0/state", state),
+            ConfigurationEdit.Set("/spec/profiles/0/provisioner/launchTemplateVersion", new { type = "alias", name }));
+        var spies = new RegistrationSpies();
+
+        Assert.Throws<RuntimeConfigurationException>(() => Compose(json, spies));
+
+        Assert.Empty(spies.Constructed);
     }
 
     [Theory]

@@ -6,7 +6,7 @@ import type {
   RunnerProfile,
 } from "./types.ts";
 
-const maximumScaleSetId = 9223372036854775807n;
+const maximumSignedInt64 = 9223372036854775807n;
 const hostedGitHub = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+ghe\.com$/;
 const inlineCredentialKeys = new Set([
   "token",
@@ -178,7 +178,7 @@ export function validateSemantics(config: RunnerControllerRuntime): void {
 
     const scaleSetId = routing.scaleSetId;
     if (scaleSetId !== undefined) {
-      if (BigInt(scaleSetId) > maximumScaleSetId) {
+      if (BigInt(scaleSetId) > maximumSignedInt64) {
         fail(
           `${path}/github/scaleSetId`,
           "Scale-set IDs must fit in a signed 64-bit integer.",
@@ -265,12 +265,21 @@ function validateProfile(
       spec.aws,
       `${prefix}/instanceProfileArn`,
     );
+    const version = provisioner.launchTemplateVersion;
+    if (
+      (spec.mode === "active" &&
+        profile.state !== "disabled" &&
+        version.type !== "pinned") ||
+      (version.type === "pinned" &&
+        BigInt(version.version) > maximumSignedInt64)
+    ) {
+      fail(
+        `${prefix}/launchTemplateVersion`,
+        "Use a positive signed 64-bit pinned Launch Template version. Aliases are for dry-run inspection only.",
+      );
+    }
     if (provisioner.statusQualification !== undefined) {
-      if (
-        platform.os !== "linux" ||
-        provisioner.launchTemplateVersion.type !== "pinned" ||
-        BigInt(provisioner.launchTemplateVersion.version) > maximumScaleSetId
-      ) {
+      if (platform.os !== "linux" || version.type !== "pinned") {
         fail(
           `${prefix}/statusQualification`,
           "Supervisor STATUS requires a Linux profile and a numeric pinned Launch Template version.",

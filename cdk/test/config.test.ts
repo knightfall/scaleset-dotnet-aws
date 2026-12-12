@@ -185,7 +185,7 @@ test("mixed input preserves independent EC2 and Fargate bindings and capacity", 
         backend: {
           type: "ec2",
           launchTemplate: "lt-0123456789abcdef0",
-          version: { type: "alias", name: "$Latest" },
+          version: { type: "pinned", version: "12" },
         },
       },
       {
@@ -304,7 +304,7 @@ test("exact integral YAML decimal, exponent, octal, and hexadecimal values compi
   assert.equal(compileConfig(zero).json, expected.json);
 });
 
-test("a draining profile can use the Default alias and the maximum idle reserve", () => {
+test("dry-run inspection preserves the Default alias and maximum idle reserve while draining", () => {
   const source = edited(parseYaml(fixture("ec2-only-latest.yaml")), [
     { path: "/spec/profiles/0/state", value: "draining" },
     { path: "/spec/profiles/0/capacity/idleReserve", value: 12 },

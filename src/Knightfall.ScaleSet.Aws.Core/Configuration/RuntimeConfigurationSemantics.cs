@@ -105,7 +105,7 @@ internal static partial class RuntimeConfigurationSemantics
         {
             string path = ChildPath("/spec/profiles", profileIndex++);
             RequireUnique(profileIds, Text(profile, "id"), path + "/id", "Profile IDs must be unique.");
-            ValidateProfile(profile, profiles, networks, clusters, aws, path);
+            ValidateProfile(profile, profiles, networks, clusters, aws, Text(spec, "mode") == "active", path);
 
             JsonElement routing = profile.GetProperty("github");
             if (!scopes.TryGetValue(Text(routing, "connection"), out string? scope))
@@ -176,7 +176,8 @@ internal static partial class RuntimeConfigurationSemantics
         return id;
     }
 
-    private static void ValidateProfile(JsonElement profile, JsonElement profiles, JsonElement networks, JsonElement clusters, AwsScope aws, string path)
+    private static void ValidateProfile(JsonElement profile, JsonElement profiles, JsonElement networks, JsonElement clusters,
+        AwsScope aws, bool active, string path)
     {
         JsonElement capacity = profile.GetProperty("capacity");
         if (!capacity.GetProperty("idleReserve").TryGetInt32(out int reserve) ||
@@ -226,11 +227,17 @@ internal static partial class RuntimeConfigurationSemantics
         else
         {
             RequireArn(Text(provisioner, "instanceProfileArn"), "iam", aws, prefix + "/instanceProfileArn");
+            JsonElement templateVersion = provisioner.GetProperty("launchTemplateVersion");
+            bool pinned = Text(templateVersion, "type") == "pinned";
+            if ((active && Text(profile, "state") != "disabled" && !pinned) ||
+                (pinned && !long.TryParse(Text(templateVersion, "version"), NumberStyles.None, CultureInfo.InvariantCulture, out _)))
+            {
+                throw Invalid(prefix + "/launchTemplateVersion",
+                    "Use a positive signed 64-bit pinned Launch Template version. Aliases are for dry-run inspection only.");
+            }
             if (provisioner.TryGetProperty("statusQualification", out _))
             {
-                JsonElement templateVersion = provisioner.GetProperty("launchTemplateVersion");
-                if (!linux || Text(templateVersion, "type") != "pinned" ||
-                    !long.TryParse(Text(templateVersion, "version"), NumberStyles.None, CultureInfo.InvariantCulture, out _))
+                if (!linux || !pinned)
                 {
                     throw Invalid(prefix + "/statusQualification",
                         "Supervisor STATUS requires a Linux profile and a numeric pinned Launch Template version.");

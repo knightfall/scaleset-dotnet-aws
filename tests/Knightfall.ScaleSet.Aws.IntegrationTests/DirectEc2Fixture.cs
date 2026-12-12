@@ -90,7 +90,15 @@ internal sealed class DirectEc2Fixture(
         tree["metadata"]!["name"] = deployment;
         var spec = tree["spec"]!;
         spec["aws"] = new JsonObject { ["account"] = account, ["region"] = region };
-        spec["mode"] = "active";
+        if (selector.StartsWith('$'))
+        {
+            spec["mode"] = "dry-run";
+            spec["dryRun"]!["inspectAws"] = true;
+        }
+        else
+        {
+            spec["mode"] = "active";
+        }
         spec["tracking"]!["table"] = new JsonObject { ["type"] = "import", ["name"] = table };
         if (patSecretArn is not null)
         {

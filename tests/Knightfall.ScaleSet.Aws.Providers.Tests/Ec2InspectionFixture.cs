@@ -82,7 +82,7 @@ internal sealed class Ec2InspectionFixture : IDisposable
         static _ => AwsWireTransport.Xml(InventoryPage());
 
     internal static async Task<RuntimeConfiguration> ConfigurationAsync(
-        CancellationToken cancellationToken, string selector = "$Latest", bool inspectAws = true, string? instanceType = null,
+        CancellationToken cancellationToken, string selector = "12", bool inspectAws = true, string? instanceType = null,
         bool active = false, string? subnetStrategy = null)
     {
         string path = Path.Combine(AppContext.BaseDirectory, "ec2-only-latest.json");

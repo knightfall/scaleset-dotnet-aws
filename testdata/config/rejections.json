@@ -818,6 +818,58 @@
     ]
   },
   {
+    "name": "active EC2 profile on an active controller cannot select $Latest",
+    "fault": "configuration",
+    "code": "schema",
+    "edits": [
+      {
+        "path": "/spec/mode",
+        "value": "active"
+      },
+      {
+        "path": "/spec/profiles/0/state",
+        "value": "active"
+      },
+      {
+        "path": "/spec/profiles/0/provisioner/launchTemplateVersion/name",
+        "value": "$Latest"
+      }
+    ]
+  },
+  {
+    "name": "draining EC2 profile on an active controller cannot select $Default",
+    "fault": "configuration",
+    "code": "schema",
+    "edits": [
+      {
+        "path": "/spec/mode",
+        "value": "active"
+      },
+      {
+        "path": "/spec/profiles/0/state",
+        "value": "draining"
+      },
+      {
+        "path": "/spec/profiles/0/provisioner/launchTemplateVersion/name",
+        "value": "$Default"
+      }
+    ]
+  },
+  {
+    "name": "EC2 pinned version exceeds the signed wire type",
+    "fault": "configuration",
+    "code": "semantic",
+    "edits": [
+      {
+        "path": "/spec/profiles/0/provisioner/launchTemplateVersion",
+        "value": {
+          "type": "pinned",
+          "version": "9223372036854775808"
+        }
+      }
+    ]
+  },
+  {
     "name": "unsupported launch template alias",
     "fault": "configuration",
     "code": "schema",
