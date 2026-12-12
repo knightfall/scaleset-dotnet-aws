@@ -22,11 +22,11 @@ public sealed class Ec2RunnerBackendTests
         TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(5));
 
     [Fact]
-    public async Task InventoryKeepsOlderAliasIdentityAndDoesNotAdoptUnjournaledResources()
+    public async Task InventoryKeepsOlderPinnedIdentityAndDoesNotAdoptUnjournaledResources()
     {
         var token = TestContext.Current.CancellationToken;
         using var table = await MiniStackTable.CreateAsync(token);
-        var rig = await RuntimeRig.CreateAsync(table, token);
+        var rig = await RuntimeRig.CreateAsync(table, token, version: "13");
         using var wire = new Ec2InspectionFixture(clock: rig.Clock)
         {
             TemplateResponse = Template(version: 13),
@@ -97,6 +97,17 @@ public sealed class Ec2RunnerBackendTests
         wire.TemplateResponse = Template(version: 13);
         await backend.ReconcileLaunchesAsync(rig.Authority, rig.Catalog, allowPreparedLaunches: true, allowNewLaunch: false,
             CancellationToken.None, token);
+        // A response for the wrong pin is inconclusive. Only a reviewed successor generation invalidates the plan.
+        Assert.Equal(EffectState.Planned, (await rig.Journal.ReadAsync(rig.Catalog.Profile, planned.IntentId!, token))?.Entry.State);
+        Assert.Empty(capture.Events);
+        Assert.DoesNotContain(wire.Requests, request => request["Action"] == "RunInstances");
+
+        var successor = await rig.RollForwardAsync("13", token);
+        using var nextProvider = wire.CreateProvider(successor.Configuration);
+        var nextBackend = new Ec2RunnerBackend(successor.Configuration, successor.Profile, successor.Catalog.Profile, wire.Inspector,
+            nextProvider, rig.Store, rig.Journal, rig.Dispatcher, rig.Clock, Timing, log);
+        await nextBackend.ReconcileLaunchesAsync(successor.Authority, successor.Catalog, allowPreparedLaunches: true,
+            allowNewLaunch: false, CancellationToken.None, token);
         Assert.True(await telemetry.StopAsync().WaitAsync(token));
 
         var settled = Assert.IsType<EffectJournalSnapshot>(await rig.Journal.ReadAsync(rig.Catalog.Profile, planned.IntentId!, token));
@@ -198,24 +209,18 @@ public sealed class Ec2RunnerBackendTests
         ActiveControllerAuthority Authority, DynamoDbLifecycleStore Store, DynamoDbEffectJournal Journal, DynamoDbEffectDispatcher Dispatcher,
         TimeProvider Clock)
     {
-        internal static async Task<RuntimeRig> CreateAsync(MiniStackTable table, CancellationToken cancellationToken)
+        internal static async Task<RuntimeRig> CreateAsync(MiniStackTable table, CancellationToken cancellationToken, string version = "12")
         {
             var clock = new RuntimeClock();
             var now = clock.GetUtcNow();
-            var configuration = await ConfigurationAsync(cancellationToken, active: true);
+            var configuration = await ConfigurationAsync(cancellationToken, selector: version, active: true);
             var profile = Assert.Single(configuration.Profiles);
             var key = new LifecycleProfile(RunnerOwnershipTags.DeploymentIdentity(configuration), profile.Id);
             var store = new DynamoDbLifecycleStore(table.Client, table.Name, clock);
             var fence = table.Lease with { Deployment = key.Deployment };
             await table.SetLeaseAsync(fence, now.AddMinutes(5), cancellationToken);
             var lease = Assert.IsType<ControllerLease>(await store.ReadLeaseAsync(key.Deployment, cancellationToken));
-            CatalogRolloutChange rollout;
-            do
-            {
-                rollout = await store.AdvanceCatalogRolloutAsync(fence, configuration, 1, cancellationToken);
-            }
-            while (rollout.Status == CatalogRolloutStatus.Staging);
-            Assert.Equal(CatalogRolloutStatus.Applied, rollout.Status);
+            await ApplyCatalogAsync(store, fence, configuration, 1, cancellationToken);
             var staged = Assert.IsType<CatalogProfile>(await store.ReadCatalogProfileAsync(key, cancellationToken));
             Assert.Equal(LifecycleWriteOutcome.Committed, await store.BindCatalogScaleSetAsync(fence, staged, 7, 35, cancellationToken));
             Assert.Equal(LifecycleWriteOutcome.Committed, (await store.AdvanceEffectRebuildAsync(key, fence, cancellationToken)).Outcome);
@@ -223,6 +228,41 @@ public sealed class Ec2RunnerBackendTests
             return new RuntimeRig(configuration, profile, catalog,
                 new ActiveControllerAuthority(lease, new ControllerClockEvidence(now, now.AddMinutes(2), TimeSpan.FromSeconds(3))), store,
                 new DynamoDbEffectJournal(store, clock), new DynamoDbEffectDispatcher(store, clock, Timing), clock);
+        }
+
+        internal async Task<RuntimeRig> RollForwardAsync(string version, CancellationToken cancellationToken)
+        {
+            const string nextTask = "arn:aws:ecs:us-east-1:000000000000:task/controller/00000000000000000000000000000002";
+            var now = Clock.GetUtcNow();
+            var previous = Authority.Lease;
+            Assert.Equal(LifecycleWriteOutcome.Committed, (await Store.ReleaseLeaseAsync(previous, now, cancellationToken)).Outcome);
+            var acquired = await Store.TryAcquireLeaseAsync(previous.Deployment, "controller-2", nextTask, previous.WriterProtocol,
+                now, now.AddMinutes(5), cancellationToken);
+            var promoted = await Store.PromoteLeaseAsync(Assert.IsType<ControllerLease>(acquired.Lease), now, cancellationToken);
+            var lease = Assert.IsType<ControllerLease>(promoted.Lease);
+            var configuration = await ConfigurationAsync(cancellationToken, selector: version, active: true);
+            await ApplyCatalogAsync(Store, lease.Fence, configuration, Catalog.AppliedGeneration + 1, cancellationToken);
+            var rebuilt = await Store.AdvanceEffectRebuildAsync(Catalog.Profile, lease.Fence, cancellationToken);
+            Assert.Equal(EffectIndexState.Ready, rebuilt.Head?.State);
+            return this with
+            {
+                Configuration = configuration,
+                Profile = Assert.Single(configuration.Profiles),
+                Catalog = Assert.IsType<CatalogProfile>(await Store.ReadCatalogProfileAsync(Catalog.Profile, cancellationToken)),
+                Authority = new ActiveControllerAuthority(lease, Authority.Clock),
+            };
+        }
+
+        private static async Task ApplyCatalogAsync(DynamoDbLifecycleStore store, DeploymentLeaseFence fence,
+            RuntimeConfiguration configuration, long generation, CancellationToken cancellationToken)
+        {
+            CatalogRolloutChange rollout;
+            do
+            {
+                rollout = await store.AdvanceCatalogRolloutAsync(fence, configuration, generation, cancellationToken);
+            }
+            while (rollout.Status == CatalogRolloutStatus.Staging);
+            Assert.Equal(CatalogRolloutStatus.Applied, rollout.Status);
         }
     }
 
