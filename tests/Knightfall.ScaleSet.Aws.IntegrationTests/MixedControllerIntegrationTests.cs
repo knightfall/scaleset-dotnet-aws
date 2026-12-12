@@ -257,6 +257,7 @@ public sealed partial class MixedControllerIntegrationTests(ITestOutputHelper ou
         github.Offer();
         await WaitAsync(async () => (await fixture.Store.ReadCurrentSessionDemandAsync(key, lease.Fence, token)) is { TotalAssignedJobs: 0 },
             "the active listener records reduced demand", token);
+        var held = Assert.IsType<ExecutorInventoryObservation>((await fixture.Store.ReadExecutorInventoryAsync(key, token)).Coverage);
         if (restart)
         {
             await predecessor.KillAsync(token);
@@ -267,14 +268,28 @@ public sealed partial class MixedControllerIntegrationTests(ITestOutputHelper ou
         await using var successor = successorTask is null ? null : MixedControllerProcess.Start(fixture, successorTask, telemetryEndpoint: null);
         var controller = successor ?? predecessor;
         await WaitAsync(async () => await controller.ReadyAsync(token) == HttpStatusCode.OK, "controller ready with reduced demand", token);
-        await WaitForFargateInventoryPassesAsync(fixture, token);
+        var owner = Assert.IsType<ControllerLease>(await fixture.Store.ReadLeaseAsync(deployment, token));
+        Assert.Equal(successorTask ?? firstTask, owner.OwnerTaskArn);
+        Assert.True(restart ? owner.Epoch > lease.Epoch : owner.Fence == lease.Fence);
+        // Only a new, complete observation of this profile can establish that the held pass has ended.
+        await WaitAsync(async () => await fixture.Store.ReadExecutorInventoryAsync(key, token) is
+            { IsConsistent: true, Coverage: { IsComplete: true } coverage, Executors: [] } && coverage.ObservedAt > held.ObservedAt &&
+            await fixture.Store.ReadCurrentSessionDemandAsync(key, owner.Fence, token) is { TotalAssignedJobs: 0 },
+            "the current owner observes the empty profile with reduced demand", token);
+        if (restart)
+        {
+            Assert.Equal(EffectResolutionKind.CanceledBeforeSend,
+                (await journal.ReadAsync(key, intent, token))?.Entry.Resolution?.Kind);
+        }
         Assert.DoesNotContain(fixture.Cloud.Calls, call => call is { Service: "ecs", Operation: "RunTask" });
 
         github.TotalAssignedJobs = 1;
         github.Offer();
-        await WaitAsync(() => Task.FromResult(fixture.Cloud.Calls.Any(call => call is { Service: "ecs", Operation: "RunTask" })),
-            "launch permitted when authoritative demand returns", token);
-        await WaitForFargateInventoryPassesAsync(fixture, token);
+        await WaitAsync(async () => await fixture.Store.ReadExecutorInventoryAsync(key, token) is
+            { IsConsistent: true, Coverage: { IsComplete: true } coverage,
+                Executors: [{ State.Resource: { State: ExecutorResourceState.Running } resource }] } &&
+            resource.ObservedAt == coverage.ObservedAt,
+            "a subsequent inventory pass confirms one running task after demand returns", token);
         var sent = Assert.Single(fixture.Cloud.Calls, call => call is { Service: "ecs", Operation: "RunTask" });
         using var body = JsonDocument.Parse(sent.Request);
         var launch = Assert.IsType<FargateLaunchEffectRequest>(initial.Entry.Envelope.Request);
@@ -282,8 +297,6 @@ public sealed partial class MixedControllerIntegrationTests(ITestOutputHelper ou
         if (restart)
         {
             Assert.NotEqual(launch.ClientToken.ToString("N"), sentToken);
-            Assert.Equal(EffectResolutionKind.CanceledBeforeSend,
-                (await journal.ReadAsync(key, intent, token))?.Entry.Resolution?.Kind);
         }
         else
         {
