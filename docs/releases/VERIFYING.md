@@ -69,7 +69,9 @@ printf '%s\n' "$candidate_manifest_sha256"
 ## Choose the deployment archive
 
 `release.json` records each archive's transport SHA-256 and OCI manifest
-digest. Choose `linux-x64` for ECS x86-64 or `linux-arm64` for ECS Arm.
+digest. Schema 4 binds each transport hash to the native job's smoke-tested
+archive before scanning. Use the verification scripts from the corresponding
+reviewed source commit for historical releases. Choose `linux-x64` for ECS x86-64 or `linux-arm64` for ECS Arm.
 Starting with manifest schema 3, it also records the OCI config digest and
 the SPDX subject linked to that manifest and platform. The corresponding
 `.spdx.json` inventories that archive. Use Docker with the

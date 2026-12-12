@@ -10,6 +10,8 @@ import re
 import tarfile
 from urllib.parse import parse_qs, unquote
 
+from scanner import VERSIONS
+
 PLATFORMS = {"linux-x64": "linux/amd64", "linux-arm64": "linux/arm64"}
 MANIFEST = "release.json"
 CHECKSUMS = "SHA256SUMS"
@@ -62,6 +64,10 @@ def image_identity(path, platform):
 
 def image_sbom(directory, name, archive, architecture, digest):
     inventory = json.loads((directory / name).read_text(encoding="utf-8"))
+    creators = inventory["creationInfo"]["creators"]
+    if (not isinstance(creators, list) or not all(isinstance(value, str) for value in creators)
+            or [value for value in creators if value.startswith("Tool:")] != [f"Tool: syft-{VERSIONS['syft']}"]):
+        raise ValueError(f"Expected the pinned Syft inventory: {name}")
     packages = inventory["packages"]
     if not re.fullmatch(r"SPDX-2\.[0-9]+", inventory["spdxVersion"]) or not isinstance(packages, list) or len(packages) < 2:
         raise ValueError(f"Expected a populated SPDX image inventory: {name}")
@@ -105,10 +111,14 @@ def image_scan(directory, name, platform, digest, config_digest):
 
     descriptor = report["descriptor"]
     database = descriptor["db"]["status"]
-    if (descriptor["name"] != "grype" or not descriptor["version"]
-            or database["valid"] is not True or not database["schemaVersion"]):
+    if (descriptor["name"] != "grype" or descriptor["version"] != VERSIONS["grype"]
+            or database["valid"] is not True or database.get("error")
+            or not isinstance(database["schemaVersion"], str) or not database["schemaVersion"].strip()):
         raise ValueError(f"Scan lacks valid Grype database evidence: {name}")
     timestamp(database["built"])
+
+    if report.get("ignoredMatches", []) != []:
+        raise ValueError(f"Scan contains suppressed matches or malformed suppression evidence: {name}")
 
     counts = {}
     matches = report["matches"]
@@ -134,7 +144,7 @@ def image_evidence(directory, rid):
             "sbom": sbom, "sbomSubject": subject, "scan": image_scan(directory, scan, platform, digest, config_digest)}
 
 
-def manifests(directory, commit, run_id, attempt, claimed_assets=None):
+def manifests(directory, commit, run_id, attempt, claimed_assets=None, tested=None):
     if (not re.fullmatch(r"[0-9a-f]{40}", commit)
             or type(run_id) is not int or run_id <= 0 or type(attempt) is not int or attempt <= 0):
         raise ValueError("Expected a Git commit, positive run ID and positive attempt.")
@@ -148,7 +158,12 @@ def manifests(directory, commit, run_id, attempt, claimed_assets=None):
         if claimed_assets is not None and claimed_assets[name] != assets[name]:
             raise ValueError(f"Release asset differs from its verified manifest: {name}")
 
-    return {"schemaVersion": 3, "commit": commit, "runId": run_id, "runAttempt": attempt,
+    if tested is not None:
+        for rid in PLATFORMS:
+            if tested[rid] != assets[f"scaleset-aws-controller-{rid}.tar.gz"]["sha256"]:
+                raise ValueError(f"{rid} archive differs from the smoke-tested bytes.")
+
+    return {"schemaVersion": 4, "commit": commit, "runId": run_id, "runAttempt": attempt,
             "assets": assets, "images": {rid: image_evidence(directory, rid) for rid in PLATFORMS}}
 
 
@@ -173,6 +188,8 @@ def main():
     parser.add_argument("--rid", choices=PLATFORMS)
     parser.add_argument("--run-id", type=int)
     parser.add_argument("--attempt", type=int)
+    parser.add_argument("--tested-x64", help="SHA-256 from the native x64 smoke-test job")
+    parser.add_argument("--tested-arm64", help="SHA-256 from the native arm64 smoke-test job")
     parser.add_argument("--manifest-sha256", help="Expected SHA-256 of the reviewed release.json")
     parser.add_argument("--promotion", action="store_true", help="Require current Grype database evidence")
     options = parser.parse_args()
@@ -184,6 +201,11 @@ def main():
         parser.error("prepare and verify require --commit and do not take --rid")
     if options.operation == "prepare" and (options.run_id is None or options.attempt is None):
         parser.error("prepare requires --run-id and --attempt")
+    tested = None
+    if options.operation == "prepare" or options.tested_x64 is not None or options.tested_arm64 is not None:
+        tested = {"linux-x64": options.tested_x64, "linux-arm64": options.tested_arm64}
+        if options.operation == "check-image" or not all(re.fullmatch(r"[0-9a-f]{64}", value or "") for value in tested.values()):
+            parser.error("Expected both smoke-tested archive SHA-256 values for prepare or verify")
     if options.manifest_sha256 is not None and (options.operation != "verify"
             or not re.fullmatch(r"[0-9a-f]{64}", options.manifest_sha256)):
         parser.error("--manifest-sha256 requires verify and a lowercase SHA-256")
@@ -210,15 +232,15 @@ def main():
         run_id = options.run_id if options.run_id is not None else claimed["runId"]
         attempt = options.attempt if options.attempt is not None else claimed["runAttempt"]
         data = manifests(directory, options.commit, run_id, attempt,
-                         claimed["assets"] if claimed is not None else None)
+                         claimed["assets"] if claimed is not None else None, tested)
+        if options.operation == "prepare" or options.promotion:
+            verify_promotion_freshness(data, datetime.now(timezone.utc))
         if options.operation == "prepare":
             manifest.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             checksums.write_text(checksum_text(directory, data["assets"]), encoding="utf-8")
         elif (claimed != data or
               checksums.read_text(encoding="utf-8") != checksum_text(directory, data["assets"])):
             raise ValueError("Candidate identity or artifact checksums differ.")
-        if options.promotion:
-            verify_promotion_freshness(data, datetime.now(timezone.utc))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, tarfile.TarError) as error:
         parser.exit(1, f"Release candidate rejected: {error}\n")
 
