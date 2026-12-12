@@ -34,6 +34,7 @@
     "eslint": "10.15.0",
     "prettier": "3.10.1",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.73.0"
+    "typescript-eslint": "8.73.0",
+    "velocityjs": "2.1.7"
   }
 }
