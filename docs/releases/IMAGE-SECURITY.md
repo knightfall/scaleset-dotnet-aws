@@ -1,8 +1,8 @@
 # Controller image advisory record
 
-The controller uses the Microsoft .NET 10.0.15 Ubuntu 24.04 chiseled-extra
+The controller uses the Microsoft .NET 10.0.16 Ubuntu 24.04 chiseled-extra
 multi-architecture base at
-`sha256:c8dd08a50d8ffd19bd8da72edee05a7ac15b486a5b1869cf46fdb370bf1fbc76`.
+`sha256:ec3eec864c197dc642d95cb0c5439cf4c8b8b2d12a1de3d93438580f3dace63e`.
 The two architecture-specific base digests are asserted by the
 [OCI verifier](../../tests/oci/verify_controller_image.py). The release
 workflow runs a scan against each tested archive and seals the reports with
@@ -10,7 +10,56 @@ the archives, SBOMs, and checksums. The exact build's `release.json` identifies
 the scanner, database, archive, and OCI manifest for each architecture.
 [Microsoft .NET servicing policy](https://learn.microsoft.com/en-us/dotnet/core/releases-and-support)
 
-## Review baseline comparison
+## December base review
+
+**Hold promotion.** On 12 December 2026 the Microsoft
+`aspnet:10.0.16-noble-chiseled-extra` index above selected these Linux
+manifests. The OS layer and config hashes were checked against each manifest.
+
+| Platform | Microsoft base manifest SHA-256 |
+| --- | --- |
+| amd64 | `3ea727166ddb02e6cb6ea56cbe8045eff56038c88e9cc4ad265f50e734b7db54` |
+| arm64 | `125ec70982d1ea15812fc0f3939dc7277482091d1e9b041519e2b00fc2fa62ff` |
+
+Both configurations specify .NET and ASP.NET Core 10.0.16. The previous
+[10.0.15 scans](https://github.com/knightfall/scaleset-dotnet-aws/actions/runs/48964545882)
+reported eight High runtime matches per architecture with fixes in 10.0.16.
+[Microsoft servicing update](https://devblogs.microsoft.com/dotnet/dotnet-and-dotnet-framework-december-2026-servicing-updates/)
+
+Both new OS layers contain `openssl` and `libssl3t64` at
+`3.0.13-0ubuntu3.18`, the Noble update in
+[USN-9466-1](https://ubuntu.com/security/notices/USN-9466-1).
+Both still contain `libc6` at `2.39-0ubuntu8.12`. Ubuntu lists
+`2.39-0ubuntu8.13` as the Noble fix for
+[CVE-2026-136270](https://ubuntu.com/security/CVE-2026-136270).
+Keep the High threshold. Refresh the index and both verifier pins together
+when a corrected base is available, then rebuild and review both native
+archives, installed versions, SPDX inventories and fresh Grype matches.
+Record the final run, attempt, attested manifest digest and previous qualified
+deployment digest before promotion. Do not roll back to a known vulnerable
+base as a routine recovery step.
+
+### Local comparison on 12 December
+
+Local SDK 10.0.405 packaging and OCI assembly checks passed for both platforms.
+Syft 1.57.2 and Grype 0.122.1 ran on copies on Linux x64. Database v6.1.10
+was built at `2026-12-12T06:22:59Z`. The archive hashes were unchanged.
+Each scan **failed** the High threshold with the same package, version,
+advisory, severity and fix set. These are development builds before commit.
+Native smoke tests, attestation and promotion require fresh evidence.
+
+| Installed packages | Per-image findings and disposition |
+| --- | --- |
+| `libc6` 2.39-0ubuntu8.12 | One High and five Medium have a fix in 8.13. Hold for the [Noble update](https://ubuntu.com/security/notices/USN-9730-1) even though the High concerns secure-execution programs and the controller runs as UID 1654. Four Medium have no listed fix. Recheck locale and character conversion exposure, including native dependencies. One Negligible (CVE-2016-20013) has no planned fix. |
+| `gcc-14`, `gcc-14-base`, `libgcc-s1`, `libstdc++6` 14.2.0-4ubuntu2~24.04.1 | Six Medium per package, no fix listed. Track vendor evaluation of the C++ library paths. The managed entry point alone does not exclude transitive native use. |
+| `libssl3t64`, `openssl` 3.0.13-0ubuntu3.18 | Three Medium per package, no fix listed. Reassess [AES-SIV](https://ubuntu.com/security/CVE-2026-120666), [encoding](https://ubuntu.com/security/CVE-2026-121481) and [DTLS](https://ubuntu.com/security/CVE-2026-95690) prerequisites on each rebuild. Controller HTTPS and AES-GCM do not establish reachability of those specific paths. |
+| `libicu74` 74.2-1ubuntu3.3 | One Medium, no fix listed. Retain for review because globalization is present in the extra variant. |
+
+In total each archive has 0 Critical, 1 High, 40 Medium, 0 Low and 1
+Negligible match. No severity exception has been applied. Recheck the full
+reports on a patched base before deciding on residual risks.
+
+## November baseline comparison
 
 The initial patched builds on 25 November 2026 used Grype `0.122.1` and
 database schema `v6.1.10`, built `2026-11-24T06:22:05Z`. The same database
