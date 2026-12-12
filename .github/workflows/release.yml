@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing protected release tag at this main commit
+        description: Unused protected release tag at this main commit
         required: true
         type: string
       candidate_run_id:
@@ -48,7 +48,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify the tag and exact candidate and CI runs
+      - name: Require production-only release credentials
+        env:
+          OUTSIDE_PRODUCTION: ${{ secrets.RELEASE_SETTINGS_READ_TOKEN != '' || secrets.RELEASE_PUBLISHER_PRIVATE_KEY != '' }}
+        run: |
+          if [[ "$OUTSIDE_PRODUCTION" != false ]]; then
+            printf '%s\n' '::error::Configure release credentials only in the production environment.'
+            exit 1
+          fi
+      - name: Check main, unused tag and exact candidate and CI runs
         id: preflight
         env:
           GH_TOKEN: ${{ github.token }}
@@ -68,10 +76,10 @@ jobs:
           bash .github/release/verify-bundle.sh "$RUNNER_TEMP/candidate"
           {
             printf '### Verified controller release candidate\n\n'
-            printf -- '- Tag `%s` at commit `%s`\n' "$RELEASE_TAG" "$GITHUB_SHA"
-            printf -- '- Candidate run `%s`, attempt `%s`, artifact `%s`\n' \
+            printf -- "- Tag \`%s\` at commit \`%s\`\n" "$RELEASE_TAG" "$GITHUB_SHA"
+            printf -- "- Candidate run \`%s\`, attempt \`%s\`, artifact \`%s\`\n" \
               "$CANDIDATE_RUN_ID" "$CANDIDATE_ATTEMPT" "$ARTIFACT_ID"
-            printf -- '- Manifest SHA-256 `%s`\n' "$CANDIDATE_MANIFEST_SHA256"
+            printf -- "- Manifest SHA-256 \`%s\`\n" "$CANDIDATE_MANIFEST_SHA256"
             jq -r '.images[] | "- `\(.platform)` OCI manifest `\(.manifestDigest)`, SPDX subject `\(.sbomSubject)`, Grype database built `\(.scan.databaseBuiltAt)`"' \
               "$RUNNER_TEMP/candidate/release.json"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -84,7 +92,7 @@ jobs:
     permissions:
       actions: read
       attestations: read
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -108,20 +116,21 @@ jobs:
       - name: Verify current production protections
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_PUBLISHER_APP_ID: ${{ vars.RELEASE_PUBLISHER_APP_ID }}
           RELEASE_SETTINGS_READ_TOKEN: ${{ secrets.RELEASE_SETTINGS_READ_TOKEN }}
         run: bash .github/release/production.sh
-      - name: Publish verified assets to the existing tag
+      - name: Issue the publisher token for this repository only
+        id: publisher
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          # Use the numeric App ID checked against the creation bypass.
+          app-id: ${{ vars.RELEASE_PUBLISHER_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PUBLISHER_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Verify writers and publish the exact assets under a new tag
         env:
-          GH_TOKEN: ${{ github.token }}
+          ACTIONS_READ_TOKEN: ${{ github.token }}
+          PUBLISHER_TOKEN: ${{ steps.publisher.outputs.token }}
+          PUBLISHER_SLUG: ${{ steps.publisher.outputs.app-slug }}
           ARTIFACT_ID: ${{ needs.inspect.outputs.artifact_id }}
-        run: |
-          source .github/release/tag.sh
-          require_release_tag "$RELEASE_TAG" "$GITHUB_SHA"
-          flags=()
-          if [[ "$RELEASE_TAG" == *-* ]]; then
-            flags+=(--prerelease --latest=false)
-          fi
-          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --generate-notes \
-            --notes "Verified controller candidate run $CANDIDATE_RUN_ID, attempt $CANDIDATE_ATTEMPT, artifact $ARTIFACT_ID. Manifest SHA-256: \`$CANDIDATE_MANIFEST_SHA256\`." \
-            "${flags[@]}" "$RUNNER_TEMP/candidate"/*
+        run: python3 .github/release/publisher.py "$RUNNER_TEMP/candidate"

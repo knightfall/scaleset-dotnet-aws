@@ -26,7 +26,7 @@ class PreflightTests(unittest.TestCase):
                         GITHUB_REPOSITORY=self.repo, GITHUB_REF="refs/heads/main", GITHUB_SHA=self.commit,
                         GITHUB_OUTPUT=str(self.output), RELEASE_TAG="v0.1.0-alpha.1",
                         CANDIDATE_RUN_ID="12345", CANDIDATE_ATTEMPT="2", CANDIDATE_MANIFEST_SHA256="a" * 64,
-                        GH_TOKEN="workflow-token", TEST_TAG_COMMIT=self.commit)
+                        GH_TOKEN="workflow-token", TEST_MAIN_COMMIT=self.commit, RELEASE_PUBLISHER_APP_ID="67890")
         self.write_program("gh", """
 import json
 import os
@@ -50,9 +50,13 @@ print(json.dumps(data))
         self.write_program("git", """
 import os
 
+import sys
+
 ref = "refs/tags/" + os.environ["RELEASE_TAG"]
-print("2" * 40, ref)
-print(os.environ["TEST_TAG_COMMIT"], ref + "^{}")
+assert sys.argv[1:] == ["ls-remote", "--exit-code", "--refs", "origin", "refs/heads/main", ref]
+print(os.environ["TEST_MAIN_COMMIT"], "refs/heads/main", sep="\\t")
+if "TEST_TAG_COMMIT" in os.environ:
+    print(os.environ["TEST_TAG_COMMIT"], ref, sep="\\t")
 """)
         current = {"head_branch": "main", "head_sha": self.commit, "event": "push", "status": "completed",
                    "conclusion": "success", "head_repository": {"full_name": self.repo}}
@@ -69,7 +73,7 @@ print(os.environ["TEST_TAG_COMMIT"], ref + "^{}")
         ])
         immutable = self.rules(12, "tag", "refs/tags/v*", [], [{"type": "update"}, {"type": "deletion"}])
         creation = self.rules(13, "tag", "refs/tags/v*", [
-            {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"},
+            {"actor_id": 67890, "actor_type": "Integration", "bypass_mode": "always"},
         ], [{"type": "creation"}])
         self.api = {
             "immutable-releases": {"enabled": True},
@@ -118,7 +122,10 @@ print(os.environ["TEST_TAG_COMMIT"], ref + "^{}")
 
     def test_rejects_wrong_tag_or_missing_review_identity(self):
         for env, error in (
-            ({"TEST_TAG_COMMIT": "8" * 40}, "tag does not resolve"),
+            ({"TEST_MAIN_COMMIT": "8" * 40}, "current main"),
+            ({"TEST_TAG_COMMIT": self.commit}, "unused tag"),
+            ({"TEST_TAG_COMMIT": "8" * 40}, "unused tag"),
+            ({"RELEASE_TAG": "v1.0.0/other"}, "Expected vMAJOR"),
             ({"CANDIDATE_ATTEMPT": ""}, "Candidate attempt"),
             ({"CANDIDATE_MANIFEST_SHA256": ""}, "reviewed manifest SHA-256"),
         ):
@@ -229,6 +236,9 @@ print(os.environ["TEST_TAG_COMMIT"], ref + "^{}")
             ("rulesets/12", lambda rule: rule.update(rules=[{"type": "update"}])),
             ("rulesets/12", lambda rule: rule.update(bypass_actors=self.api["rulesets/13"]["bypass_actors"])),
             ("rulesets/13", lambda rule: rule["bypass_actors"][0].update(actor_id=4)),
+            ("rulesets/13", lambda rule: rule["bypass_actors"][0].update(actor_id=5, actor_type="RepositoryRole")),
+            ("rulesets/13", lambda rule: rule["bypass_actors"].append(
+                {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"})),
             ("rulesets/13", lambda rule: rule.pop("bypass_actors")),
         ):
             with self.subTest(endpoint=path, mutate=mutate):
@@ -238,6 +248,14 @@ print(os.environ["TEST_TAG_COMMIT"], ref + "^{}")
                 self.assertNotEqual(0, result.returncode)
                 self.assertIn("explicit bypass evidence", result.stderr)
                 self.assertNotIn("settings-token", result.stderr)
+
+    def test_requires_dedicated_numeric_publisher(self):
+        for app in ("", "0", "01", "15368", "123.4", "1e5", "false", "1" * 20):
+            with self.subTest(app=app):
+                result = self.run_gate(script="production", RELEASE_PUBLISHER_APP_ID=app,
+                                       RELEASE_SETTINGS_READ_TOKEN="settings-token")
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn("dedicated", result.stderr)
 
     def test_pre_tag_settings_only_uses_the_same_bypass_predicate(self):
         api = copy.deepcopy(self.api)

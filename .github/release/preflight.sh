@@ -14,7 +14,7 @@ fail() {
 [[ "$CANDIDATE_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]] || fail 'Supply the reviewed manifest SHA-256.'
 repo="repos/$GITHUB_REPOSITORY"
 
-require_release_tag "$RELEASE_TAG" "$GITHUB_SHA"
+require_unused_release_tag "$RELEASE_TAG" "$GITHUB_SHA"
 
 workflow_id=$(gh api "$repo/actions/workflows/release-candidate.yml" --jq .id)
 gh api "$repo/actions/runs/$CANDIDATE_RUN_ID/attempts/$CANDIDATE_ATTEMPT" | jq -e \
