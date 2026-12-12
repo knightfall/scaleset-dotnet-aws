@@ -224,8 +224,9 @@ internal sealed class MiniStackWire : DelegatingHandler
     internal void FailNextGetItem(LifecycleKey key, Exception error) =>
         Interlocked.Exchange(ref _failedGetItem, new StorageFailure(key, null, null, error));
 
-    internal void DenyGetItem(LifecycleKey key) =>
-        Interlocked.Exchange(ref _failedGetItem, new StorageFailure(key, HttpStatusCode.Forbidden, "AccessDeniedException", Repeat: true));
+    internal void DenyGetItem(LifecycleKey key, Action? onDenied = null) =>
+        Interlocked.Exchange(ref _failedGetItem, new StorageFailure(key, HttpStatusCode.Forbidden, "AccessDeniedException",
+            Repeat: true, OnDenied: onDenied));
 
     internal void RestoreGetItem() => Interlocked.Exchange(ref _failedGetItem, null);
 
@@ -276,6 +277,7 @@ internal sealed class MiniStackWire : DelegatingHandler
             MatchesKey(call.Request.GetProperty("Key"), fault.Key) &&
             ReferenceEquals(Interlocked.CompareExchange(ref _failedGetItem, fault.Repeat ? fault : null, fault), fault))
         {
+            fault.OnDenied?.Invoke();
             return FailureResponse(fault);
         }
         if (operation == "TransactWriteItems" && _failedTransactWrite is { } writeFault &&
@@ -385,7 +387,7 @@ internal sealed class MiniStackWire : DelegatingHandler
     }
 
     private sealed record StorageFailure(LifecycleKey Key, HttpStatusCode? Status, string? ErrorCode, Exception? Failure = null,
-        bool Repeat = false);
+        bool Repeat = false, Action? OnDenied = null);
 
     internal sealed class PausedRequest(LifecycleKey key)
     {
