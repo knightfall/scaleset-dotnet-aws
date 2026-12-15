@@ -95,6 +95,7 @@ internal static partial class RuntimeConfigurationSemantics
         }
 
         var profileIds = new HashSet<string>(StringComparer.Ordinal);
+        var bootstrapRoles = new HashSet<string>(StringComparer.Ordinal);
         var labelsByScope = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var copilotGroups = new Dictionary<(string Scope, string Group), bool>();
         var profileBindings = new HashSet<(string Scope, string Group, string ScaleSet)>();
@@ -141,6 +142,9 @@ internal static partial class RuntimeConfigurationSemantics
             long? pinnedId = ValidatePinnedScaleSet(routing, path);
             if (Text(profile, "state") != "disabled")
             {
+                RequireUnique(bootstrapRoles, RoleName(Text(profile.GetProperty("provisioner"), "bootstrapRoleArn")),
+                    path + "/provisioner/bootstrapRoleArn",
+                    "Active and draining profiles must use distinct bootstrap roles for HELLO registration.");
                 RequireUnique(profileBindings, (scope, groupName, scaleSetName), path + "/github/scaleSet",
                     "Active and draining profiles must have distinct scale-set bindings.");
                 if (pinnedId is long id)

@@ -162,6 +162,7 @@ public sealed class JitHandoffStoreTests
         healthy["github"]!["scaleSet"] = healthyProfileId;
         healthy["github"]!["labels"] = new JsonArray(healthyProfileId);
         healthy["provisioner"]!["taskDefinitionArn"] = "arn:aws:ecs:ap-southeast-2:111122223333:task-definition/healthy:1";
+        healthy["provisioner"]!["bootstrapRoleArn"] = "arn:aws:iam::111122223333:role/healthy-bootstrap";
         profiles.Add(healthy);
         var fixture = await CreateFixtureAsync(table, token, RuntimeConfigurationLoader.Load(Encoding.UTF8.GetBytes(document.ToJsonString())));
         Assert.Equal(LifecycleWriteOutcome.Committed, await fixture.RegisterHelloAsync(recipient.Hello, token));
@@ -180,7 +181,7 @@ public sealed class JitHandoffStoreTests
         Assert.Equal(EffectIndexState.Ready, (await restartedStore.AdvanceEffectRebuildAsync(profile, fixture.Lease.Fence, token)).Head?.State);
         const string shortId = "00000000000000000000000000000010";
         string arn = FargateArn[..^FargateShortId.Length] + shortId;
-        string userId = FargateUserId[..^FargateShortId.Length] + shortId;
+        const string userId = "AROAFIXTUREHANDOFF003:" + shortId;
         var allocation = Guid.NewGuid();
         var incarnation = Guid.NewGuid();
         var binding = new ExecutorBinding(profile, allocation.ToString("D"), arn, incarnation,

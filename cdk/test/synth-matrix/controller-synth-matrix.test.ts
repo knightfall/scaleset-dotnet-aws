@@ -485,7 +485,7 @@ function verifyTemplate(
     queues.arns,
   );
   verifyBootstrapPolicies(
-    policyResources(template),
+    template,
     tableArn(template, spec),
     active ? selected : [],
   );
@@ -1018,18 +1018,14 @@ function verifyExecutionRole(
 }
 
 function verifyBootstrapPolicies(
-  policies: ReturnType<typeof policyResources>,
+  template: Template,
   table: unknown,
   selected: readonly RunnerProfile[],
 ) {
-  const roles = [
-    ...new Set(
-      selected.map(({ provisioner }) =>
-        provisioner.bootstrapRoleArn.split("/").at(-1),
-      ),
-    ),
-  ].sort();
-  const bootstrap = policies.filter(
+  const roles = selected
+    .map(({ provisioner }) => provisioner.bootstrapRoleArn.split("/").at(-1))
+    .sort();
+  const bootstrap = policyResources(template).filter(
     (policy) =>
       ((policy.Properties.Roles ?? []) as unknown[]).length > 0 &&
       (policy.Properties.Roles as unknown[]).every(
@@ -1041,6 +1037,16 @@ function verifyBootstrapPolicies(
     roles,
   );
   for (const policy of bootstrap) {
+    const [role] = policy.Properties.Roles as string[];
+    assert.deepEqual(policy.Properties.Roles, [role]);
+    const broker = template.getResourceId("AWS::Lambda::Function", {
+      Properties: {
+        Environment: {
+          Variables: Match.objectLike({ BOOTSTRAP_ROLE_NAME: role }),
+        },
+      },
+    });
+    const brokerArn = { "Fn::GetAtt": [broker, "Arn"] };
     const statements = policy.Properties.PolicyDocument
       .Statement as Statement[];
     const allowed = statements.filter(({ Effect }) => Effect === "Allow");
@@ -1051,6 +1057,20 @@ function verifyBootstrapPolicies(
         "lambda:InvokeFunctionUrl",
         "lambda:InvokeFunction",
       ]),
+    );
+    verifyGrants(
+      allowed,
+      "lambda:InvokeFunctionUrl",
+      scope([brokerArn], {
+        StringEquals: { "lambda:FunctionUrlAuthType": "AWS_IAM" },
+      }),
+    );
+    verifyGrants(
+      allowed,
+      "lambda:InvokeFunction",
+      scope([brokerArn], {
+        Bool: { "lambda:InvokedViaFunctionUrl": "true" },
+      }),
     );
     verifyGrants(
       allowed,

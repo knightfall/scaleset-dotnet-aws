@@ -770,6 +770,8 @@ public sealed class ControllerProfileSessionTests
         second["github"]!["runnerGroup"] = "Batch";
         second["github"]!["scaleSet"] = SecondProfile;
         second["github"]!["labels"] = new JsonArray(SecondProfile);
+        second["provisioner"]!["bootstrapRoleArn"] = "arn:aws:iam::111122223333:role/session-batch-bootstrap";
+        second["provisioner"]!["taskDefinitionArn"] = "arn:aws:ecs:ap-southeast-2:111122223333:task-definition/session-batch:1";
         profiles.Add(second);
         return RuntimeConfigurationLoader.Load(JsonSerializer.SerializeToUtf8Bytes(root));
     }

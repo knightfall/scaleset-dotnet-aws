@@ -266,6 +266,53 @@ public sealed class HelloEndpointRegistrationTests
         Assert.Equal(LifecycleWriteOutcome.Conflict, await changed.RegisterAsync(bootKey.Hello, token).WaitAsync(token));
     }
 
+    [Fact]
+    public async Task DedicatedBrokerConfirmsImmutableRegistrationWhileAnotherProfileRemainsSaturated()
+    {
+        using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        watchdog.CancelAfter(TimeSpan.FromSeconds(30));
+        var token = watchdog.Token;
+        using var noisyKey = JitRecipientKey.Create();
+        using var otherKey = JitRecipientKey.Create();
+        using var busy = new BurstWire(capacity: 16);
+        using var isolated = new BurstWire(capacity: 1);
+        using var noisyHttp = new HttpClient(busy);
+        using var otherHttp = new HttpClient(isolated);
+        var pressure = StartPeerOccupyingBroker(noisyHttp, noisyKey.Hello, token);
+        var noisyClock = new RetryClock();
+        var otherClock = new RetryClock();
+        var other = new HelloEndpointRegistration(otherHttp, "https://otherid.lambda-url." + Region + ".on.aws/", Region,
+            new SessionAWSCredentials("fixture-key", "fixture-secret", "other-profile-session"), otherClock);
+        try
+        {
+            await busy.AtCapacity.WaitAsync(token);
+            var replay = Registration(noisyHttp, noisyClock, "peer-profile-session").RegisterAsync(noisyKey.Hello, token);
+            await noisyClock.ExpectBudgetAsync(token);
+            var receipt = other.RegisterAsync(otherKey.Hello, token);
+            await otherClock.ExpectBudgetAsync(token);
+            await isolated.AtCapacity.WaitAsync(token);
+            foreach (int ceiling in new[] { 250, 500, 1_000, 2_000, 4_000, 4_000 })
+                await noisyClock.ReleaseRetryAsync(ceiling, token);
+            Assert.Equal(LifecycleWriteOutcome.Indeterminate, await replay.WaitAsync(token));
+            Assert.Equal(7, busy.Throttles);
+
+            isolated.ReleaseFirstSends();
+            Assert.Equal(LifecycleWriteOutcome.Committed, await receipt.WaitAsync(token));
+            Assert.False(otherClock.HasPendingTimer);
+            Assert.Equal(LifecycleWriteOutcome.Committed, await other.RegisterAsync(otherKey.Hello, token));
+            Assert.Equal(LifecycleWriteOutcome.Conflict, await other.RegisterAsync(noisyKey.Hello, token));
+            Assert.Equal(0, isolated.Throttles);
+            Assert.Single(isolated.Accepted);
+            Assert.Empty(busy.Accepted);
+        }
+        finally
+        {
+            busy.ReleaseFirstSends();
+            await Task.WhenAll(pressure).WaitAsync(token);
+        }
+        Assert.Single(busy.Accepted);
+    }
+
     private static Task<LifecycleWriteOutcome>[] StartPeerOccupyingBroker(HttpClient http, JitHello hello, CancellationToken token) =>
         Enumerable.Range(0, 16).Select(_ => Registration(http, new RetryClock(), "peer-profile-session")
             .RegisterAsync(hello, token)).ToArray();

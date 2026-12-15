@@ -327,9 +327,10 @@ test("dry-run inspection preserves the Default alias and maximum idle reserve wh
   );
 });
 
-test("role validation preserves same-purpose sharing and checks a disabled binding when enabled", () => {
+test("role validation preserves execution role sharing and excludes disabled bootstrap bindings", () => {
   const source = parseYaml(fixture("mixed-ec2-fargate.yaml"));
   const roleEdits = [
+    { path: "/spec/profiles/1/state", value: "disabled" },
     {
       path: "/spec/profiles/1/provisioner/bootstrapRoleArn",
       value: "arn:aws:iam::111122223333:role/runner-linux-bootstrap",

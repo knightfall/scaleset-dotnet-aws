@@ -120,6 +120,7 @@ export function validateSemantics(config: RunnerControllerRuntime): void {
   }
 
   const profileIds = new Set<string>();
+  const bootstrapRoles = new Set<string>();
   const labelsByScope = new Map<string, Set<string>>();
   const copilotGroups = new Map<string, boolean>();
   const profileBindings = new Set<string>();
@@ -193,6 +194,12 @@ export function validateSemantics(config: RunnerControllerRuntime): void {
     }
 
     if (profile.state !== "disabled") {
+      requireUnique(
+        bootstrapRoles,
+        roleName(profile.provisioner.bootstrapRoleArn),
+        `${path}/provisioner/bootstrapRoleArn`,
+        "Active and draining profiles must use distinct bootstrap roles for HELLO registration.",
+      );
       const binding = JSON.stringify([scope, groupName, scaleSetName]);
       requireUnique(
         profileBindings,
