@@ -51,12 +51,15 @@ flowchart LR
         Reconcile --> ECS["Fargate adapter when enabled"]
     end
     GitHub["GitHub scale sets"] <-->|"Sessions, demand and JIT"| Listeners
-    Host <-->|"Lease, catalog, intents and encrypted handoff"| Table["Shared DynamoDB table"]
+    Host <-->|"Lease, catalog, intents and encrypted handoff"| Table["Deployment lifecycle table"]
     EC2 --> Instances["Ephemeral EC2 instances"]
     ECS --> Tasks["Standalone Fargate runner tasks"]
     Instances --> Bootstrap["Knightfall.ScaleSet.Aws.RunnerBootstrap"]
     Tasks --> Bootstrap
-    Bootstrap -->|"Authenticated HELLO"| Broker["HELLO broker"]
+    Bootstrap -->|"EC2 IAM Function URL"| Direct["EC2 HELLO broker"]
+    Bootstrap -->|"Fargate IAM API"| Inbox["API Gateway and task session inbox"]
+    Inbox -->|"Pending insert"| Broker["Fargate HELLO broker"]
+    Direct --> Table
     Broker --> Table
     Bootstrap <-->|"Item-scoped offer consumption"| Table
     Bootstrap -->|"Ephemeral runner, one job"| GitHub
@@ -234,7 +237,7 @@ The standalone TypeScript CDK v2 app lives under `cdk/` with offline synthesis (
 | All environments | Retained encrypted DynamoDB table with `PK`/`SK`, `due` `KEYS_ONLY` GSI, TTL (`expiresAt`), and PITR when `create`, or reference when `import`. Versioned S3 runtime config asset and retained 30-day log groups for the ECS controller, runtime artifact functions, and provisioned HELLO brokers. Secrets Manager references are active-only. | ECR controller image digest, GitHub secret ARNs, imported table settings, and operator-owned alarms. |
 | Controller host (`ecs-fargate`) | Controller ECS task definition, task/execution IAM roles, 1-replica ECS Fargate service (`minHealthyPercent: 0`, `maxHealthyPercent: 100`), circuit breaker, read-only rootfs, ECS Exec disabled, `stopTimeout: 90s`, and `healthcheck` probe. Scoped `ecs:DescribeTasks` on the controller cluster to verify prior controller task termination during takeover. | Selected VPC/subnets/security groups and imported or created controller cluster. |
 | Active or draining `ec2` profiles | Scoped EC2 EventBridge/SQS notifications, exact compute and pass-role permissions, IAM-authenticated HELLO registration, one-time `OFFER#` consumption, and an EC2-only `STATUS#` grant for qualified hosts. | Imported Launch Template, subnets/security groups, and owner-prepared AMI/bootstrap installation. |
-| Active or draining `fargate` profiles | Scoped ECS EventBridge/SQS notifications, exact task and pass-role permissions, IAM-authenticated HELLO registration, and one-time `OFFER#` consumption. | Imported revision-pinned task definition, roles, network, and selected cluster. |
+| Active or draining `fargate` profiles | Scoped ECS EventBridge/SQS notifications, exact task and pass-role permissions, a regional IAM-authenticated HELLO API with a retained, encrypted per-role inbox and stream delivery to the broker in active mode, and one-time `OFFER#` consumption. | Imported revision-pinned task definition, roles, network, and selected cluster. |
 | `ecsClusters` entries | One `AWS::ECS::Cluster` per distinct referenced `create` entry (reused if shared by host and runners); reference only for `import`. | VPC/subnets placed on task launches. |
 
 Native EC2 state-change notifications carry an instance ID, state, and resource ARN. Scope the rule by account, Region, and event type. Match ownership tags after paginated `DescribeInstances`, and verify the pinned subnet and AZ when resolving a launch. [EC2 state-change notification format](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/monitoring-instance-state-changes.html)

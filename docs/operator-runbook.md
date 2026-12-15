@@ -284,54 +284,75 @@ In an authorized qualification stack, observe a matching EC2 or ECS state change
 
 ## Cut over runner HELLO registration
 
-The controller stack reports a `Bootstrap…HelloUrl` output for each enabled
-bootstrap role. The output description identifies the matching role ARN. A
-dry-run deployment provides stable URLs with the brokers disabled. The active
-stack grants each role its own AWS IAM Function URL invocation and
-principal-scoped OFFER consumption. Each active or draining profile needs a
-dedicated bootstrap role. Its broker reserves the smaller of `maxRunners` and 16
-concurrent invocations. Disabled profiles contribute zero and dry-run brokers
-reserve zero.
-Active runner deployment requires a commercial AWS Region with Function URLs.
-GovCloud and China configurations remain available for dry-run without the broker.
-Runner subnets need an approved outbound Internet route for HTTPS to the role's exact endpoint.
-[Function URL regional availability and networking](https://docs.aws.amazon.com/lambda/latest/dg/urls-configuration.html) · [GovCloud service differences](https://docs.aws.amazon.com/govcloud-us/latest/UserGuide/govcloud-lambda.html) · [China service differences](https://docs.amazonaws.cn/en_us/aws/latest/userguide/lambda.html)
+Use one dedicated bootstrap role per active or draining profile. In a supported
+commercial AWS Region, each role has a `Bootstrap…HelloUrl` output identified
+by its ARN. Dry-run keeps these addresses with registration disabled. Disabled
+profiles contribute no broker. GovCloud and China remain dry-run only. Check
+private subnet DNS, approved outbound HTTPS routing and regional availability
+for the selected endpoints. [Function URL networking](https://docs.aws.amazon.com/lambda/latest/dg/urls-configuration.html) · [Regional REST endpoints](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-api-endpoint-types.html)
 
-Before applying an active generation, compare the sum of its broker reservations
-and existing reserved concurrency with the account's Lambda concurrency quota
-in that Region. Lambda keeps at least 100 units unreserved. A rejected reservation
-blocks the stack update. A broker's reservation limits simultaneous invocations. Its Function URL also has a request ceiling of ten times that reservation per second (160 at the 16-slot cap). Either limit can return HTTP 429. Other functions cannot borrow a broker's reserved slots. Different brokers can still contend for throughput on the same DynamoDB table. [Lambda reserved concurrency](https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html) · [Function URL throttling](https://docs.aws.amazon.com/lambda/latest/dg/urls-configuration.html#urls-throttling)
+| Backend | Signed registration | Delivery |
+| --- | --- | --- |
+| EC2 | The supervisor signs a POST to its own IAM Function URL. Keep its credentials inaccessible to job code. | The broker validates the authenticated principal directly. |
+| Fargate | Sign only `POST /v1/hello` on the role's Regional API Gateway REST API. Require the stack output `FargateHelloProtocol=iam-api-stream-v1`. | API Gateway records the first body for this AWS task session in a separate, encrypted on-demand DynamoDB inbox. The pending insert reaches the broker through DynamoDB Streams. |
 
-For the affected role's broker, compare maximum `ConcurrentExecutions` against its reservation, `Throttles` (sum), `Invocations` (sum), and `Duration`. Use `UrlRequestCount`, `Url4xxCount`, `Url5xxCount`, and `UrlRequestLatency` for the URL. Lambda `Errors` counts function or runtime failures. Throttled invocations and handler-returned HTTP responses such as a HELLO conflict (409) or a table failure (503) have separate signals. Check table throttling and latency when the URL reports 5xx. These are aggregate metrics. Correlate them with boot times across profiles to distinguish shared saturation from a single runner's registration failure. [Lambda invocation metrics](https://docs.aws.amazon.com/lambda/latest/dg/monitoring-metrics-types.html) · [Function URL metrics](https://docs.aws.amazon.com/lambda/latest/dg/urls-monitoring.html)
+The Fargate API uses [AWS request context](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-mapping-template-reference.html)
+for the caller ID, account, session ARN and request time. Its writer has
+`UpdateItem` on just this inbox. The inbox policy excludes other writers
+besides the gateway and broker roles. Check the deployed policy directly
+after updates, since [CloudFormation cannot detect policy drift](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-dynamodb-table-resourcepolicy.html).
+Never grant runner sessions direct inbox access or direct Lambda invocation,
+including aliases and versions. Check out-of-band permissions as well.
 
-The offline fixtures exercise normal bursts, contention through both client retry limits, immutable replay and caller isolation. A separate broker protects another profile's reserved slots. It cannot give two tasks in one profile separate slots. Qualify actual quotas, throughput and cold starts in the target account and Region. [Trust and availability boundaries](profile-bindings.md#secrets-and-role-separation)
+The first submission fixes the body and 48-hour inbox TTL. An identical
+submission reads back the same state through an unchanged update, and a
+different body fails its condition. [An unchanged update produces no new stream record](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html).
+The broker matches one pending insert against the protected item, checks the
+task session and the 25-second age limit, then records its receipt conditionally.
+Delivery can repeat. A retry reconciles the original HELLO if its write
+succeeded before the reply was lost. Retain the inbox through outstanding
+registrations. Inventory retained tables after retirement and keep them
+inaccessible to runners. Never restore or replay old inboxes into a new scope.
 
-The broker takes the principal from AWS authentication, validates up to 1 KiB
-of HELLO input, and conditionally creates one item at
-`PK=HELLO#BROKER#<aws:userid>` and `SK=BOOTSTRAP` per principal.
-JIT staging and begin require that exact broker record. Legacy
-runner grants cannot address the broker's partition namespace.
-The broker sets `expiresAt` one hour after registration. Exact retries keep the
-same item and expiry.
-The controller rejects expired registrations immediately, and DynamoDB removes
-the physical record asynchronously. The active bootstrap role denies direct
-HELLO changes on the lifecycle table. [Lambda Function URL authentication](https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html) · [DynamoDB TTL](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html)
+Both brokers validate up to 1 KiB of HELLO input and conditionally create
+`PK=HELLO#BROKER#<aws:userid>`, `SK=BOOTSTRAP`. The existing issuer value
+`iam-url-v1` identifies the broker record format. JIT staging and begin require
+that exact unexpired record. Its one-hour expiry survives retries, independently
+of inbox retention and [asynchronous TTL deletion](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html).
+Each role can consume only its own OFFER. Direct HELLO changes are denied.
 
-On throttling, transient HTTP failures, or a lost reply, bootstrap re-signs the
-request with the original HELLO body. Delay starts at 125–250 ms and grows to a jittered 2–4 s.
-The client allows up to seven sends in a single 25-second registration budget.
-Permanent rejections stop immediately. An exhausted budget leaves the registration
-unconfirmed and the runner stops before reading an OFFER. The sanitized runner outcome is `HelloRejected`. When bootstrap handoff instrumentation is collected, `reason=hello_unconfirmed` marks an ambiguous or exhausted registration and `reason=hello_rejected` marks a permanent rejection. Neither signal identifies a specific noisy peer. EC2 retains its spent
-marker through failure and restart. If bursts exceed the qualified budget,
-reduce the simultaneous startup demand and recover failed allocations through
-the existing retirement procedure.
+Only HTTP 204 confirms registration. HTTP 202 means the Fargate receipt
+is pending. A changed body, rejected registration or expired receipt returns
+409. Re-sign the identical bytes for a pending receipt, throttling, a lost reply
+or a transient service failure. Jitter grows from 125–250 ms to 2–4 s. The
+client stops after seven transient failures or 25 seconds, whichever arrives
+first. It caps total sends at seven for EC2 and sixteen including pending
+polls for Fargate. An unconfirmed runner stops before fetching an OFFER.
+Check `HelloRejected` and, when instrumented, `reason=hello_unconfirmed`
+or `reason=hello_rejected`. EC2 keeps its spent marker through a restart.
+Preserve unresolved work and recover through normal retirement.
 
-For an older deployment with shared bootstrap roles, use the previous reviewed tooling while it can still read the deployed configuration. Stop admissions and [drain and retire](#add-drain-and-retire-a-profile) the affected profiles under their existing bindings. Retain all grants through exact session retirement and catalog tombstones. Preserve unresolved operations and occupied runners. If switching the whole deployment to dry-run, retire every granted profile first. Use the protected path to stage a compatible higher generation with distinct new roles, fresh profile IDs and reviewed numeric EC2 template versions. Verify that former sessions cannot call the replacement endpoints and that each new role can call only its own. Rebuild the pinned runner bindings for the matching outputs. The new validators must accept both the deployed and proposed configurations before upgrading. Keep the original table, leases and journals through the transition.
+### Capacity and monitoring
 
-1. For a deployment using direct HELLO writes, use the previous release to [drain and retire every granted profile](#add-drain-and-retire-a-profile). Settle staged or executing JIT operations, issued offers, and running jobs while their original grants remain. Old runners can finish consuming already issued offers during this phase. Keep the old generation through confirmed session retirement and durable catalog tombstones for all prior profiles. This is required because switching to dry-run removes their grants.
-2. Prepare a higher dry-run generation with fresh profile IDs for the new broker-backed bindings. Run `preflight retire` against the exact deployed runtime and confirm it authorizes the grant removal. Fence the old controller and use the protected deployment path for the dry-run generation. Revoke any remaining direct HELLO writers, including out-of-band role grants, and verify denial before continuing. Preserve the table and the lease, catalog, executor, effect and handoff records. The controller ignores any retained HELLO from the old partition namespace, even if it contains the broker's issuer field. Remove obsolete legacy rows with the operator recovery identity after accounting for all pre-cutover handoffs.
-3. Use the matching stack outputs in `helloEndpoint` for the rebuilt AMIs and Fargate runner images. Review the exact Launch Template and task-definition revisions with the new controller. Check the IAM policies, TLS network path, and expected invocation throughput for each role. Exclude untrusted principals from direct invocation of the broker function and its qualifiers. Apply the active generation with the updated bindings and verify that older runner binaries cannot start a direct registration.
-4. Use a compatible forward generation for rollback of unrelated settings. Preserve the broker URLs, runner revisions, and grants through the rollback. A controller from before this cutover cannot stage a broker-issued TTL record. Reverting the entire protocol requires a drained deployment and a separately reviewed migration.
+Each active broker reserves the smaller of `maxRunners` and 16 concurrent
+invocations. Dry-run reserves zero. Check the regional Lambda quota including
+other reservations and the 100 units left unreserved. EC2 Function URLs also
+limit requests per second to ten times the reservation. Fargate sessions share
+the API and inbox. Repeated requests still consume API and DynamoDB capacity
+even when they create no broker work. Check [regional API quotas](https://docs.aws.amazon.com/apigateway/latest/developerguide/limits.html),
+[conditional writes](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html#WorkingWithItems.ConditionalUpdate),
+[reserved concurrency](https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html) and [Function URL throttling](https://docs.aws.amazon.com/lambda/latest/dg/urls-configuration.html#urls-throttling).
+
+- Compare each broker's peak `ConcurrentExecutions` to its reservation. Check `Throttles`, `Errors`, `Duration` and `Invocations` alongside lifecycle-table latency and throttling.
+- For EC2 check `UrlRequestCount`, `Url4xxCount`, `Url5xxCount` and `UrlRequestLatency`. For Fargate compare API `Count`, `4XXError`, `5XXError`, `Latency` and 429s with inbox `WriteThrottleEvents`, Lambda `IteratorAge` and pending receipts. Keep payload tracing off. [Lambda metrics](https://docs.aws.amazon.com/lambda/latest/dg/monitoring-metrics-types.html) · [Function URL metrics](https://docs.aws.amazon.com/lambda/latest/dg/urls-monitoring.html) · [API Gateway metrics](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-metrics-and-dimensions.html)
+- Correlate cold starts, source lag and peer registration times under the approved load. Keep new demand paused if peers miss the 25-second deadline. [Availability boundaries](profile-bindings.md#secrets-and-role-separation)
+
+### Upgrade sequence
+
+1. For shared bootstrap roles, direct writers or any legacy active Fargate endpoint, use the previous reviewed tooling. Pause admissions and [drain and retire every granted profile](#add-drain-and-retire-a-profile), including EC2, before dry-run removes grants. Settle staged JIT operations, offers, jobs and ambiguous effects. Retain existing grants through exact session retirement and durable catalog tombstones. Hold the transition on unknown work.
+2. Run `preflight retire` against the exact deployed runtime. With the compatible previous tooling, fence the old controller and stage a higher dry-run generation with distinct roles, fresh profile IDs and reviewed numeric EC2 versions. Ensure the new validators accept the deployed and candidate configurations. The protected deployment rejects in-place replacement of an active legacy Fargate endpoint. Preserve the table, leases and journals. Verify denial for retired sessions and revoke any remaining direct writers.
+3. Use the new protected dry-run deployment to obtain the matching role URLs. Rebuild the pinned runner settings, review AMIs and Launch Template versions, and approve the new Fargate image digest and task revision with the exact role IDs. Review DNS, TLS, IAM and quotas. Keep workflow demand restricted during active cutover. Check each stream mapping is enabled and polling before admitting ordinary jobs. [Polling can take minutes to start](https://docs.aws.amazon.com/lambda/latest/dg/with-ddb.html), even after resource creation. Require a successful restricted canary including concurrent sessions, lost replies and denied peers.
+4. Roll unrelated changes forward at a higher generation with the same endpoints, grants and pinned revisions. Reverting the registration protocol requires another drained, reviewed migration. A pre-broker controller cannot stage a broker-issued TTL record.
 
 ## Add, drain, and retire a profile
 
@@ -458,7 +479,7 @@ separately reviewed transition that preserves the predecessor lookup.
 - [ ] Drain all owned profiles and verify all resulting tombstones and exact session closures. Confirm active or unknown jobs, unresolved operations, and unclaimed runner resources have authoritative outcomes. Leave the deployment in a nonadmitting state while resolving uncertain work.
 - [ ] Deploy a higher-generation dry-run configuration after retirement, then verify the active controller task has stopped and no profile can start or claim work.
 - [ ] Record the AWS account, Region, physical stack ID, cluster, table, versioned runtime location, and approved retained resources. Inspect the exact deployed assembly and shared imports. Confirm the intended retention policy for archives and CloudWatch logs.
-- [ ] Run destroy only for the reviewed stack ID. Verify CloudFormation completion, imported resources intact, and no remaining controller task or enabled producer rule. The stack retains its created table, runtime bucket, and log group. Remove retained data or shared resources only under their separate retention procedures. [CDK destroy and retention](https://docs.aws.amazon.com/cdk/v2/guide/ref-cli-cmd-destroy.html)
+- [ ] Run destroy only for the reviewed stack ID. Verify CloudFormation completion, imported resources intact, and no remaining controller task or enabled producer rule. Account for the retained lifecycle table, Fargate HELLO inboxes from every active generation, runtime bucket and log groups. Verify retired inboxes have no active event source or runner grants. Remove retained data or shared resources only under their separate retention procedures. [CDK destroy and retention](https://docs.aws.amazon.com/cdk/v2/guide/ref-cli-cmd-destroy.html)
 
 ```sh
 (

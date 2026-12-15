@@ -158,7 +158,7 @@ const quota = {
   reservedCpuUnits: 1_024,
 };
 
-test("partitions without Function URLs preserve dry-run synthesis and hold active deployment", () => {
+test("unsupported partitions preserve dry-run synthesis and hold active deployment", () => {
   const yaml = readFileSync(
     new URL("../../testdata/config/ec2-only-pinned.yaml", import.meta.url),
     "utf8",
@@ -177,7 +177,7 @@ test("partitions without Function URLs preserve dry-run synthesis and hold activ
     const active = rewrite(config, { ...config.runtime.spec, mode: "active" });
     assert.throws(
       () => synthesize(active),
-      /Active runner HELLO requires Lambda Function URLs/u,
+      /Active runner HELLO requires a supported commercial AWS Region/u,
     );
   }
 });
@@ -202,11 +202,19 @@ test("active service waits for its HELLO brokers and runner invocation policies"
         resource.Type === "AWS::IAM::Policy",
     )
     .map(([id]) => id);
-  assert.equal(brokerResources.length, 8);
+  assert.equal(brokerResources.length, 6);
+  const admission = Object.entries(resources)
+    .filter(([, resource]) =>
+      ["AWS::Lambda::EventSourceMapping", "AWS::ApiGateway::Stage"].includes(
+        resource.Type,
+      ),
+    )
+    .map(([id]) => id);
+  assert.equal(admission.length, 4);
   assert.equal(runnerPolicies.length, 4);
   const [service] = Object.values(template.findResources("AWS::ECS::Service"));
   const dependencies = service.DependsOn as string[];
-  for (const id of [...brokerResources, ...runnerPolicies]) {
+  for (const id of [...brokerResources, ...admission, ...runnerPolicies]) {
     assert.ok(dependencies.includes(id), id);
   }
 });
@@ -268,6 +276,130 @@ test("HELLO reservations isolate active and draining profiles, cap capacity, and
       }),
     },
   });
+});
+
+test("Fargate enables only the authenticated inbox route and its pending-item delivery", () => {
+  const config = fixture("mixed-ec2-fargate");
+  const active = synthesize(config);
+  const dry = synthesize(
+    rewrite(config, { ...config.runtime.spec, mode: "dry-run" }),
+  );
+  for (const template of [dry, active]) {
+    template.hasOutput("FargateHelloProtocol", { Value: "iam-api-stream-v1" });
+    template.resourcePropertiesCountIs(
+      "AWS::ApiGateway::Stage",
+      {
+        StageName: "v1",
+        MethodSettings: [{ DataTraceEnabled: false }],
+      },
+      2,
+    );
+  }
+  const urls = (template: Template) =>
+    Object.fromEntries(
+      Object.entries(template.findOutputs("*")).filter(([id]) =>
+        id.endsWith("HelloUrl"),
+      ),
+    );
+  assert.deepEqual(urls(dry), urls(active));
+  dry.resourceCountIs("AWS::Lambda::EventSourceMapping", 0);
+  dry.resourcePropertiesCountIs(
+    "AWS::ApiGateway::Method",
+    {
+      AuthorizationType: "AWS_IAM",
+      Integration: {
+        Type: "MOCK",
+        IntegrationResponses: [{ StatusCode: "403" }],
+      },
+    },
+    2,
+  );
+  dry.resourcePropertiesCountIs(
+    "AWS::DynamoDB::Table",
+    { StreamSpecification: Match.anyValue() },
+    0,
+  );
+  active.resourcePropertiesCountIs(
+    "AWS::ApiGateway::Method",
+    {
+      AuthorizationType: "AWS_IAM",
+      HttpMethod: "POST",
+      Integration: {
+        Type: "AWS",
+        PassthroughBehavior: "NEVER",
+        IntegrationResponses: Match.arrayEquals([
+          Match.objectLike({
+            StatusCode: "503",
+            ResponseTemplates: {
+              "application/json": Match.stringLikeRegexp(
+                "responseOverride.status",
+              ),
+            },
+          }),
+        ]),
+      },
+      MethodResponses: ["202", "204", "403", "409", "503"].map(
+        (StatusCode) => ({ StatusCode }),
+      ),
+    },
+    2,
+  );
+  active.resourcePropertiesCountIs(
+    "AWS::Lambda::EventSourceMapping",
+    {
+      BatchSize: 1,
+      StartingPosition: "TRIM_HORIZON",
+      MaximumRecordAgeInSeconds: 60,
+      MaximumRetryAttempts: 2,
+      FilterCriteria: {
+        Filters: [
+          {
+            Pattern: Match.serializedJson({
+              dynamodb: { NewImage: { state: { S: ["pending"] } } },
+            }),
+          },
+        ],
+      },
+    },
+    2,
+  );
+  const tables = active.findResources("AWS::DynamoDB::Table", {
+    Properties: { StreamSpecification: Match.anyValue() },
+  });
+  assert.equal(Object.keys(tables).length, 2);
+  for (const [table, resource] of Object.entries(tables)) {
+    assert.equal(resource.DeletionPolicy, "Retain");
+    const properties = resource.Properties;
+    assert.deepEqual(properties.TimeToLiveSpecification, {
+      AttributeName: "expiresAt",
+      Enabled: true,
+    });
+    const [policy] = properties.ResourcePolicy.PolicyDocument.Statement;
+    assert.equal(policy.Effect, "Deny");
+    assert.ok(policy.Action.includes("dynamodb:UpdateItem"));
+    const [writer, broker] = policy.Condition.ArnNotEquals["aws:PrincipalArn"];
+    active.hasResourceProperties("AWS::IAM::Policy", {
+      Roles: [{ Ref: writer["Fn::GetAtt"][0] }],
+      PolicyDocument: {
+        Statement: Match.arrayEquals([
+          {
+            Effect: "Allow",
+            Action: "dynamodb:UpdateItem",
+            Resource: { "Fn::GetAtt": [table, "Arn"] },
+          },
+        ]),
+      },
+    });
+    active.hasResourceProperties("AWS::Lambda::Function", {
+      Role: broker,
+      Environment: {
+        Variables: {
+          HELLO_INBOX: { Ref: table },
+          HELLO_STREAM: { "Fn::GetAtt": [table, "StreamArn"] },
+        },
+      },
+    });
+  }
 });
 
 function controllerRoleBinding(template: Template) {
@@ -1080,10 +1212,18 @@ test("active profiles alone supply provider permissions, event rules and role-sc
     assert.ok(policy.includes("OFFER#${aws:userid}"));
     assert.ok(!policy.includes("STATUS#"));
     assert.ok(policy.includes("ForAnyValue:StringLike"));
-    assert.ok(policy.includes("lambda:InvokedViaFunctionUrl"));
-    template.hasResourceProperties("AWS::Lambda::Url", {
-      AuthType: "AWS_IAM",
-    });
+    assert.equal(policy.includes("lambda:InvokedViaFunctionUrl"), ec2);
+    assert.equal(policy.includes("execute-api:Invoke"), ecs);
+    template.resourceCountIs(
+      "AWS::Lambda::Url",
+      compiled.runtime.spec.profiles.filter(
+        ({ provisioner }) => provisioner.type === "ec2",
+      ).length,
+    );
+    if (ec2)
+      template.hasResourceProperties("AWS::Lambda::Url", {
+        AuthType: "AWS_IAM",
+      });
   }
 });
 
@@ -1337,7 +1477,15 @@ test("imports never create replacement resources and profile ordering never chan
     },
   });
   const imported = synthesize(importConfig);
-  imported.resourceCountIs("AWS::DynamoDB::Table", 0);
+  imported.resourceCountIs("AWS::DynamoDB::Table", 2);
+  imported.resourcePropertiesCountIs(
+    "AWS::DynamoDB::Table",
+    {
+      StreamSpecification: { StreamViewType: "NEW_IMAGE" },
+      KeySchema: [{ AttributeName: "principal", KeyType: "HASH" }],
+    },
+    2,
+  );
   imported.resourceCountIs("AWS::ECS::Cluster", 0);
   imported.resourceCountIs("AWS::EC2::VPC", 0);
   imported.resourceCountIs("AWS::ECS::TaskDefinition", 1);

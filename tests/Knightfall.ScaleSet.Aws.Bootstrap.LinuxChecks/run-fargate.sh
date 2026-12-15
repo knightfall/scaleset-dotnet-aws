@@ -44,6 +44,8 @@ fi
 printf 'offline-fargate-jit-sentinel\n2000-01-01 00:00:00Z: Listening for Jobs\n'
 echo completed > _work/receipt
 FIXTURE
+# The bootstrap requires a trusted settings file even with a group-writable checkout.
+chmod 644 "$context/fargate-bootstrap.json"
 chmod 755 "$context/runner-child" "$context/fixture-dotnet"
 
 cat > "$context/Dockerfile" <<'DOCKERFILE'
