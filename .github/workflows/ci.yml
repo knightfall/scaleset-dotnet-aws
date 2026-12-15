@@ -20,6 +20,7 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
+      - run: python3 .github/release/check_sdk.py
       - run: make check-dotnet
       - run: make check-lifecycle MINISTACK_TEST_OPTIONS='--output Detailed --show-stdout Failed --show-stderr Failed'
 
@@ -51,6 +52,7 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
+      - run: python3 .github/release/check_sdk.py
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
