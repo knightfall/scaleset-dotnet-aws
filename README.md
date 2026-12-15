@@ -112,7 +112,9 @@ To diagnose contention, use
 `make check-integration` exercises the YAML emitter and requires AWS CLI v2
 for `make check-imported-table`. This test passes synthetic credentials and
 an explicit loopback endpoint to the CLI in an isolated environment.
-Run `make restore-cdk` first to install its pinned dependencies. The
+It also runs `make check-hello-admission` with loopback DynamoDB and simulated
+API Gateway identity and stream delivery. Run `make restore-cdk` first to
+install the pinned dependencies. The
 [released SDK baseline](docs/dependency-baseline.md) records package versions
 and session-recovery limits. Maintainers can follow the
 [release process](docs/releases/PUBLISHING.md) for distributing images.

@@ -1,4 +1,4 @@
-.PHONY: check check-dotnet check-cdk check-lifecycle check-integration check-imported-table restore-cdk
+.PHONY: check check-dotnet check-cdk check-lifecycle check-integration check-imported-table check-hello-admission restore-cdk
 
 MINISTACK_PYTHON ?= python3
 MINISTACK_TEST_OPTIONS ?=
@@ -34,7 +34,10 @@ check-lifecycle:
 check-imported-table:
 	$(MINISTACK_PYTHON) tests/ministack/run.py node --test cdk/test/imported-table.integration.ts
 
-check-integration: check-imported-table
+check-hello-admission:
+	$(MINISTACK_PYTHON) tests/ministack/run.py node --test cdk/test/fargate-hello.integration.ts
+
+check-integration: check-imported-table check-hello-admission
 	dotnet restore $(INTEGRATION_TESTS) --locked-mode
 	dotnet build $(INTEGRATION_TESTS) --configuration Release --no-restore
 	$(MINISTACK_PYTHON) tests/ministack/run.py --with-iam dotnet test --project $(INTEGRATION_TESTS) --configuration Release --no-build $(MINISTACK_TEST_OPTIONS)
