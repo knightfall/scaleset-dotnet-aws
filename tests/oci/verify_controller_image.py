@@ -11,8 +11,8 @@ import tarfile
 CONTROLLER_DLL = "Knightfall.ScaleSet.Aws.Controller.dll"
 OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 BASE_DIGESTS = {
-    "amd64": "sha256:42b64e9b137e1fe99f9158418cb4430a18922f8a2b404eeaa296b8d61f4782cb",
-    "arm64": "sha256:4b2bf3394d68b9ca2100cc3a31c66f6ae6d422fe4cbb795115c14acfe2f52cb0",
+    "amd64": "sha256:3ea727166ddb02e6cb6ea56cbe8045eff56038c88e9cc4ad265f50e734b7db54",
+    "arm64": "sha256:125ec70982d1ea15812fc0f3939dc7277482091d1e9b041519e2b00fc2fa62ff",
 }
 
 
