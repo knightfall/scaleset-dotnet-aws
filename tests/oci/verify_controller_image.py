@@ -11,8 +11,25 @@ import tarfile
 CONTROLLER_DLL = "Knightfall.ScaleSet.Aws.Controller.dll"
 OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 BASE_DIGESTS = {
-    "amd64": "sha256:3ea727166ddb02e6cb6ea56cbe8045eff56038c88e9cc4ad265f50e734b7db54",
-    "arm64": "sha256:125ec70982d1ea15812fc0f3939dc7277482091d1e9b041519e2b00fc2fa62ff",
+    "amd64": "sha256:a3d371612b0bae49b72f9d625332a439fc739366ac56a0a7702fc09591a13ac2",
+    "arm64": "sha256:6e4f3b2dabb8bc0fac9a009e183690b400fe236d0b344335e7d17a0608cea363",
+}
+# Ordered compressed layer digests from the two Microsoft manifests above.
+BASE_LAYERS = {
+    "amd64": [
+        "sha256:2acb442ec5c31a1f3acf959b6a22cddd93e18f0d6f7c5ff454cf5971600fbd81",
+        "sha256:be6a9824b24c3d221e31a733e1204ed1c79f68ddd607beb2aef71a035893b8e4",
+        "sha256:afa5ff1b55dae60839eb868a022fa6d281491f3f2a4125abd1c0072fd65657a5",
+        "sha256:01157755bce129878f3622ef07be8b6f4f1ba07d96e8f6aaffdc9211c648d39b",
+        "sha256:46f7dbfc6e1ff908fe0fb8b850c6a0de1b9f59a281388c27752e5f2dce68b787",
+    ],
+    "arm64": [
+        "sha256:3e0f76d4a5cdab9d7674dc1e068ef3dadcb069e40e0e4e7090524d27c742e12b",
+        "sha256:8676a6fa4474c21421dcfe51d370feffb923457f274a354f7093d3f1fc545fd6",
+        "sha256:c005903f2a8cbf888c93e0e65860dc900d9cc71071f6e6eb49c90852f33e5189",
+        "sha256:9f46ae3e52b762f7bf3d4ac89c11060cb2d300afe1ed6e53f55d80c3c738fb0b",
+        "sha256:c918a1bfd4d526906b79da54863db763dd56cde5db2f31887f88afecce28d862",
+    ],
 }
 
 
@@ -90,7 +107,8 @@ def verify_image(path, architecture, assembly):
         require(execution["Entrypoint"] == ["dotnet", f"/app/{CONTROLLER_DLL}"], "Expected the shellless .NET entry point.")
         require("DOTNET_EnableDiagnostics_IPC=0" in execution["Env"], "The image must not need a diagnostics socket.")
         layers = manifest["layers"]
-        require(len(layers) > 1, "Expected a pinned base and a separate application layer.")
+        require([layer["digest"] for layer in layers[:-1]] == BASE_LAYERS[architecture],
+                "Expected the reviewed base layers in order and one separate application layer.")
         for layer in layers:
             verify_blob(archive, layer)
         verify_application(archive, layers[-1], assembly)
