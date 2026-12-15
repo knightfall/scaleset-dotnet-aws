@@ -47,7 +47,13 @@ function strings(value: unknown): value is string[] {
   );
 }
 
-function validApproval(value: unknown): boolean {
+export function validRoleId(value: unknown): boolean {
+  return (
+    typeof value === "string" && /^AROA[A-Z0-9]{12,60}(?![\s\S])/u.test(value)
+  );
+}
+
+function validApproval(value: unknown, controllerRoleId?: string): boolean {
   return (
     isRecord(value) &&
     containsOnly(value, [
@@ -55,7 +61,14 @@ function validApproval(value: unknown): boolean {
       "entryPoint",
       "command",
       "scratchMountPaths",
+      "taskRoleId",
+      "executionRoleId",
     ]) &&
+    validRoleId(value.taskRoleId) &&
+    validRoleId(value.executionRoleId) &&
+    value.taskRoleId !== value.executionRoleId &&
+    value.taskRoleId !== controllerRoleId &&
+    value.executionRoleId !== controllerRoleId &&
     typeof value.image === "string" &&
     !/\s/u.test(value.image) &&
     /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$/u.test(value.image) &&
@@ -191,6 +204,7 @@ function readJson(input: string): unknown {
 export function validateFargatePreflight(
   runtime: RunnerControllerRuntime,
   input?: string,
+  controllerRoleId?: string,
 ): FargatePreflight | undefined {
   if (input === undefined) return undefined;
   const { spec } = runtime;
@@ -226,7 +240,7 @@ export function validateFargatePreflight(
     !isRecord(value.profiles) ||
     Object.entries(value.profiles).some(
       ([profile, approval]) =>
-        !enabled.has(profile) || !validApproval(approval),
+        !enabled.has(profile) || !validApproval(approval, controllerRoleId),
     ) ||
     (value.quota != null && !validQuota(value.quota, spec.aws))
   )

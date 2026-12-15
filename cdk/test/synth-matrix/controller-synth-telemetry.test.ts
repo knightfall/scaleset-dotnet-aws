@@ -474,6 +474,8 @@ test("telemetry and explicit Fargate preflight coexist in the same controller co
     profiles: {
       "linux-shell": {
         image: `111122223333.dkr.ecr.ap-southeast-2.amazonaws.com/runner@sha256:${"a".repeat(64)}`,
+        taskRoleId: "AROAEXAMPLETASK000001",
+        executionRoleId: "AROAEXAMPLEEXEC000001",
         entryPoint: ["/opt/scaleset/RunnerBootstrap"],
         command: ["fargate"],
       },
@@ -487,10 +489,19 @@ test("telemetry and explicit Fargate preflight coexist in the same controller co
       }).template,
     );
     const container = taskContainer(template);
+    const task = Object.values(
+      template.findResources("AWS::ECS::TaskDefinition"),
+    )[0];
+    const [role] = task.Properties.TaskRoleArn["Fn::GetAtt"] as string[];
     assert.deepEqual(container.Environment, [
       { Name: "OTEL_SERVICE_NAME", Value: "coexisting-controller" },
       { Name: "SCALESET_RUNTIME_BUCKET_OWNER", Value: aws.account },
       { Name: "SCALESET_FARGATE_PREFLIGHT", Value: fargatePreflight },
+      { Name: "SCALESET_CONTROLLER_ROLE_NAME", Value: { Ref: role } },
+      {
+        Name: "SCALESET_CONTROLLER_ROLE_ID",
+        Value: { "Fn::GetAtt": [role, "RoleId"] },
+      },
     ]);
     assert.equal(container.Secrets, undefined);
     checkRuntimeAsset(directory, configuration);

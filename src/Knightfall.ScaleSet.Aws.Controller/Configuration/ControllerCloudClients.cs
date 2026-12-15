@@ -13,6 +13,7 @@ using Amazon.SQS;
 using Knightfall.ScaleSet.Aws.Core.Configuration;
 using Knightfall.ScaleSet.Aws.Core.Lifecycle;
 using Knightfall.ScaleSet.Aws.Providers.Ec2;
+using Knightfall.ScaleSet.Aws.Providers.Fargate;
 
 namespace Knightfall.ScaleSet.Aws.Controller.Configuration;
 
@@ -33,6 +34,18 @@ internal sealed class ControllerCloudClients(string region, AWSCredentials crede
         }
 
         return new ControllerCloudClients(aws.Region, credentials, endpoint);
+    }
+
+    internal Func<CancellationToken, Task<FargateControllerCaller?>> FargateCallerReader(
+        string taskArn, string? roleName, string? roleId)
+    {
+        var sts = Sts();
+        return async token =>
+        {
+            var response = await sts.GetCallerIdentityAsync(new GetCallerIdentityRequest(), token).ConfigureAwait(false);
+            var current = new FargateControllerCaller(response.Account, response.Arn, response.UserId);
+            return current.MatchesTask(taskArn, roleName, roleId) ? current : null;
+        };
     }
 
     internal AmazonDynamoDBClient DynamoDb() => Own(new AmazonDynamoDBClient(credentials, Configure<AmazonDynamoDBConfig>()));

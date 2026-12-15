@@ -13,7 +13,7 @@ export const controllerHealthAddress = "127.0.0.1:8080";
 interface ControllerServiceProps {
   readonly spec: RunnerControllerRuntime["spec"];
   readonly clusterArn: string;
-  readonly taskRole: iam.IRole;
+  readonly taskRole: iam.Role;
   readonly command: readonly string[];
   readonly fargatePreflight?: string;
   readonly telemetry: ReturnType<typeof resolveControllerTelemetry>;
@@ -99,6 +99,10 @@ export function createControllerService(
   };
   if (props.fargatePreflight !== undefined) {
     environment[fargatePreflightEnvironmentName] = props.fargatePreflight;
+    if (props.spec.mode === "active") {
+      environment.SCALESET_CONTROLLER_ROLE_NAME = props.taskRole.roleName;
+      environment.SCALESET_CONTROLLER_ROLE_ID = props.taskRole.roleId;
+    }
   }
   task.addContainer("Controller", {
     image: ecs.ContainerImage.fromEcrRepository(

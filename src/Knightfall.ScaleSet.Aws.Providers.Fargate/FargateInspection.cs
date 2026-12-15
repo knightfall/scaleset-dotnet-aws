@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Text.Json.Serialization;
+using Knightfall.ScaleSet.Aws.Core.Configuration;
 using Knightfall.ScaleSet.Aws.Core.Planning;
 
 namespace Knightfall.ScaleSet.Aws.Providers.Fargate;
@@ -7,7 +8,44 @@ namespace Knightfall.ScaleSet.Aws.Providers.Fargate;
 /// <summary>Explicitly approved image digest, bootstrap arguments and scratch paths for a runner container.</summary>
 public sealed record FargateContainerApproval(
     string Image, ImmutableArray<string> EntryPoint, ImmutableArray<string> Command,
-    ImmutableArray<string> ScratchMountPaths = default);
+    ImmutableArray<string> ScratchMountPaths = default, string? TaskRoleId = null, string? ExecutionRoleId = null)
+{
+    [JsonIgnore]
+    public bool HasDistinctRolePins => IsRoleId(TaskRoleId) && IsRoleId(ExecutionRoleId) && TaskRoleId != ExecutionRoleId;
+
+    internal static bool IsRoleId(string? value) =>
+        value is { Length: >= 16 and <= 64 } && value.StartsWith("AROA", StringComparison.Ordinal) &&
+        value.All(static ch => char.IsAsciiLetterUpper(ch) || char.IsAsciiDigit(ch));
+
+    public override string ToString() => nameof(FargateContainerApproval);
+}
+
+/// <summary>STS evidence from the same credentials used by the active controller.</summary>
+public sealed record FargateControllerCaller(string? Account, string? Arn, string? UserId)
+{
+    public static bool SharesRunnerRole(FargateProvisionerConfiguration runner, string name)
+    {
+        return SameRole(runner.BootstrapRoleArn, name) || SameRole(runner.ExecutionRoleArn, name);
+
+        static bool SameRole(string arn, string name) =>
+            arn.AsSpan(arn.LastIndexOf('/') + 1).Equals(name, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public bool MatchesTask(string taskArn, string? roleName, string? roleId)
+    {
+        if (string.IsNullOrWhiteSpace(roleName) || !FargateContainerApproval.IsRoleId(roleId) ||
+            taskArn.Split(':') is not ["arn", var partition, "ecs", _, var account, var resource] ||
+            resource.Split('/') is not ["task", { Length: > 0 }, { Length: 32 } session] ||
+            session.Any(static ch => ch is not (>= '0' and <= '9' or >= 'a' and <= 'f')))
+        {
+            return false;
+        }
+        return Account == account && UserId == $"{roleId}:{session}" &&
+            Arn == $"arn:{partition}:sts::{account}:assumed-role/{roleName}/{session}";
+    }
+
+    public override string ToString() => nameof(FargateControllerCaller);
+}
 
 public sealed record FargateProfileScope(
     string Account, string Region, string Deployment, string ProfileId, string ClusterArn, string TaskDefinitionArn);

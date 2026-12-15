@@ -179,7 +179,7 @@ public sealed partial class FargateProfileInspector
                 {
                     FargateLaunchEffectRequest launch when approval is not null && IsScopedLaunch(launch) &&
                         envelope.ProviderReplayDeadline is { } cutoff && now < cutoff && attempt.Deadline <= cutoff =>
-                        await SendLaunchAsync(envelope, launch, cancellationToken).ConfigureAwait(false),
+                        await SendLaunchAsync(envelope, launch, approval, attempt.Deadline, cancellationToken).ConfigureAwait(false),
                     // The dispatcher has checked the AWS identity and consumed the cleanup attempt at its final durable fence.
                     FargateStopEffectRequest stop when IsScopedStop(stop) =>
                         await SendStopAsync(envelope, stop, cancellationToken).ConfigureAwait(false),
@@ -266,8 +266,17 @@ public sealed partial class FargateProfileInspector
         }
 
         private async Task<EffectEvidence?> SendLaunchAsync(EffectEnvelope envelope, FargateLaunchEffectRequest request,
-            CancellationToken cancellationToken)
+            FargateContainerApproval approved, DateTimeOffset deadline, CancellationToken cancellationToken)
         {
+            // Admission and the durable fence can outlive an IAM observation. Recheck the
+            // approved identities inside the existing send budget, including on replay.
+            var (_, definition) = await inspector.ReadApprovedDefinitionAsync(configuration, target, approved, cancellationToken)
+                .ConfigureAwait(false);
+            if (definition is null || definition.Cpu != request.CpuUnits || inspector._clock.GetUtcNow() >= deadline)
+            {
+                return null;
+            }
+            cancellationToken.ThrowIfCancellationRequested();
             using var operation = FargateDiagnostics.Start("run_task", _telemetryProfile, cancellationToken);
             var tags = request.OwnershipTags!;
             // v1 starts the exact preflight-approved command from the pinned definition, with no runtime overrides.

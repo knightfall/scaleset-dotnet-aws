@@ -50,8 +50,12 @@ internal sealed class MixedControllerProcess : IAsyncDisposable
             command.Environment.Remove(key);
         }
         command.Environment["AWS_REGION"] = MixedControllerCloud.Region;
-        command.Environment["AWS_ACCESS_KEY_ID"] = MixedControllerCloud.Account;
-        command.Environment["AWS_SECRET_ACCESS_KEY"] = MixedControllerCloud.Credentials.GetCredentials().SecretKey;
+        var session = fixture.ControllerSessions[taskArn].GetCredentials();
+        command.Environment["AWS_ACCESS_KEY_ID"] = session.AccessKey;
+        command.Environment["AWS_SECRET_ACCESS_KEY"] = session.SecretKey;
+        command.Environment["AWS_SESSION_TOKEN"] = session.Token;
+        command.Environment["SCALESET_CONTROLLER_ROLE_NAME"] = fixture.ControllerRole.RoleName;
+        command.Environment["SCALESET_CONTROLLER_ROLE_ID"] = fixture.ControllerRole.RoleId;
         command.Environment["AWS_ENDPOINT_URL"] = fixture.Cloud.Endpoint.AbsoluteUri;
         command.Environment["AWS_EC2_METADATA_DISABLED"] = "true";
         command.Environment["ECS_CONTAINER_METADATA_URI_V4"] = fixture.Cloud.MetadataUri(taskArn).AbsoluteUri;

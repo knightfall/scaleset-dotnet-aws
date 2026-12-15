@@ -151,6 +151,28 @@ function deployment(
           switch (operation) {
             case "get-caller-identity":
               return ok({ Account: account });
+            case "describe-stack-resource": {
+              assert.equal(option("--stack-name"), stackId);
+              const logicalId = option("--logical-resource-id");
+              assert.match(logicalId, /^ControllerTaskRole/u);
+              return ok({
+                StackResourceDetail: {
+                  StackId: stackId,
+                  LogicalResourceId: logicalId,
+                  ResourceType: "AWS::IAM::Role",
+                  PhysicalResourceId: "ControllerTaskRole-unique",
+                },
+              });
+            }
+            case "get-role":
+              assert.equal(option("--role-name"), "ControllerTaskRole-unique");
+              return ok({
+                Role: {
+                  RoleName: "ControllerTaskRole-unique",
+                  RoleId: "AROAEXAMPLEHOST000001",
+                  Arn: `arn:aws:iam::${account}:role/ControllerTaskRole-unique`,
+                },
+              });
             case "describe-stacks": {
               assert.equal(option("--stack-name"), stackName);
               const outputs = {
@@ -235,14 +257,17 @@ function deployment(
 }
 
 const currentRead = ["get-caller-identity", "describe-stacks", "get-object"];
-const approvedUpdate = [
+const roleCheck = ["describe-stack-resource", "get-role"];
+const approvedUpdate = (hasFargate = true) => [
   ...currentRead,
+  ...(hasFargate ? roleCheck : []),
   "retire",
   "prepare",
   "describe-stacks",
   "describe-change-set",
   "get-template",
   "describe-stacks",
+  ...(hasFargate ? roleCheck : []),
   "retire",
   "execute-change-set",
   "wait",
@@ -505,7 +530,7 @@ test("adding a Fargate profile in YAML scopes its grants without replacing the E
   const next = config(ec2, shell);
   const update = deployment(prior, next, "verified", "verified");
   update.run();
-  assert.deepEqual(update.steps, approvedUpdate);
+  assert.deepEqual(update.steps, approvedUpdate());
   const before = synthesize(prior);
   const after = update.prepared();
   assertFargate(before);
@@ -518,7 +543,7 @@ test("draining a profile in YAML updates its runtime state and preserves cleanup
   const next = config(ec2, drainingShell, arm);
   const update = deployment(prior, next, "verified", "verified");
   update.run();
-  assert.deepEqual(update.steps, approvedUpdate);
+  assert.deepEqual(update.steps, approvedUpdate());
   assert.equal(
     next.runtime.spec.profiles.find(({ id }) => id === shell.id)?.state,
     "draining",
@@ -548,7 +573,7 @@ for (const retained of [[arm], []]) {
       const next = config(ec2, ...retained);
       const update = deployment(prior, next, "verified", "verified");
       update.run();
-      assert.deepEqual(update.steps, approvedUpdate);
+      assert.deepEqual(update.steps, approvedUpdate(retained.length > 0));
       const before = synthesize(prior);
       const after = update.prepared();
       assertFargate(before, shell, ...retained);
@@ -572,17 +597,19 @@ test("the exact retirement preflight blocks premature removal before preparation
   const next = config(ec2, arm);
   const missing = deployment(prior, next, "retirement-required");
   assert.throws(missing.run, /Runtime retirement preflight failed/u);
-  assert.deepEqual(missing.steps, [...currentRead, "retire"]);
+  assert.deepEqual(missing.steps, [...currentRead, ...roleCheck, "retire"]);
   const recheck = deployment(prior, next, "verified", "retirement-required");
   assert.throws(recheck.run, /Runtime retirement preflight failed/u);
   assert.deepEqual(recheck.steps, [
     ...currentRead,
+    ...roleCheck,
     "retire",
     "prepare",
     "describe-stacks",
     "describe-change-set",
     "get-template",
     "describe-stacks",
+    ...roleCheck,
     "retire",
     "describe-stacks",
     "describe-change-set",

@@ -20,9 +20,10 @@ public sealed partial class FargateProfileInspector
     private readonly IAmazonIdentityManagementService _iam;
     private readonly FargateNetworkReader _network;
     private readonly TimeProvider _clock;
+    private readonly Func<CancellationToken, Task<FargateControllerCaller?>>? _readCaller;
 
     public FargateProfileInspector(IAmazonECS ecs, IAmazonIdentityManagementService iam,
-        FargateNetworkReader network, TimeProvider clock)
+        FargateNetworkReader network, TimeProvider clock, Func<CancellationToken, Task<FargateControllerCaller?>>? readCaller = null)
     {
         ArgumentNullException.ThrowIfNull(ecs);
         ArgumentNullException.ThrowIfNull(iam);
@@ -32,6 +33,7 @@ public sealed partial class FargateProfileInspector
         _iam = iam;
         _network = network;
         _clock = clock;
+        _readCaller = readCaller;
     }
 
     public async Task<FargatePreflightResult> ResolvePreflightAsync(
@@ -39,7 +41,7 @@ public sealed partial class FargateProfileInspector
     {
         var target = GetTarget(configuration, profileId);
         using var operation = FargateDiagnostics.Start("task_definition", TelemetryProfile.From(target.Profile), cancellationToken);
-        var result = await ResolvePreflightAsync(target, approval, cancellationToken).ConfigureAwait(false);
+        var result = await ResolvePreflightAsync(configuration, target, approval, cancellationToken).ConfigureAwait(false);
         string outcome = result.Status switch
         {
             FargatePreflightStatus.Verified => "success",
@@ -62,8 +64,8 @@ public sealed partial class FargateProfileInspector
         _ => "task_definition_incompatible",
     };
 
-    private async Task<FargatePreflightResult> ResolvePreflightAsync(InspectionTarget target, FargateContainerApproval approval,
-        CancellationToken cancellationToken)
+    private async Task<FargatePreflightResult> ResolvePreflightAsync(RuntimeConfiguration configuration, InspectionTarget target,
+        FargateContainerApproval approval, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(approval);
         if (!HasImageDigest(approval.Image) || approval.EntryPoint.IsDefault || approval.Command.IsDefault)
@@ -82,50 +84,67 @@ public sealed partial class FargateProfileInspector
                 return Failed(FargatePreflightStatus.LongTaskArnsUnverified);
             }
 
-            var described = await _ecs.DescribeTaskDefinitionAsync(
-                new DescribeTaskDefinitionRequest { TaskDefinition = target.Scope.TaskDefinitionArn }, cancellationToken).ConfigureAwait(false);
-            var definition = described.TaskDefinition;
-            if (definition is not { Status.Value: "ACTIVE" } || definition.TaskDefinitionArn != target.Scope.TaskDefinitionArn ||
-                definition.Revision is not int revision || revision <= 0 ||
-                !target.Scope.TaskDefinitionArn.EndsWith(":" + revision.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
+            var (status, verified) = await ReadApprovedDefinitionAsync(configuration, target, approval, cancellationToken).ConfigureAwait(false);
+            if (verified is null)
             {
-                return Failed(FargatePreflightStatus.TaskDefinitionMismatch);
-            }
-            if (!ValidPlatform(definition, target.Profile.Platform))
-            {
-                return Failed(FargatePreflightStatus.TaskPlatformMismatch);
-            }
-            if (!int.TryParse(definition.Cpu, NumberStyles.None, CultureInfo.InvariantCulture, out int cpu) ||
-                !int.TryParse(definition.Memory, NumberStyles.None, CultureInfo.InvariantCulture, out int memory) || !ValidTaskSize(cpu, memory))
-            {
-                return Failed(FargatePreflightStatus.InvalidTaskSize);
-            }
-            if (!ValidContainer(definition, target.Provisioner.RunnerContainer, approval))
-            {
-                return Failed(FargatePreflightStatus.ContainerUnapproved);
-            }
-            if (definition.TaskRoleArn != target.Provisioner.BootstrapRoleArn || definition.ExecutionRoleArn != target.Provisioner.ExecutionRoleArn)
-            {
-                return Failed(FargatePreflightStatus.RoleMismatch);
-            }
-            string? taskRoleId = await ReadRoleIdAsync(definition.TaskRoleArn, cancellationToken).ConfigureAwait(false);
-            string? executionRoleId = await ReadRoleIdAsync(definition.ExecutionRoleArn, cancellationToken).ConfigureAwait(false);
-            if (taskRoleId is null || executionRoleId is null)
-            {
-                return Failed(FargatePreflightStatus.RoleMismatch);
+                return Failed(status);
             }
             var (subnets, subnetSampleStartedAt) = await _network.ReadAsync(target.Network, target.Scope.Account, _clock, cancellationToken)
                 .ConfigureAwait(false);
             return subnets.IsDefault ? Failed(FargatePreflightStatus.NetworkIncompatible)
                 : new FargatePreflightResult(FargatePreflightStatus.Verified, new FargateResolvedTask(target.Scope,
-                    _clock.GetUtcNow(), revision, cpu, memory, target.Provisioner.RunnerContainer, definition.TaskRoleArn,
-                    taskRoleId, definition.ExecutionRoleArn, executionRoleId, subnets, target.Network.SecurityGroupIds,
+                    _clock.GetUtcNow(), verified.Revision, verified.Cpu, verified.Memory, target.Provisioner.RunnerContainer,
+                    target.Provisioner.BootstrapRoleArn, verified.TaskRoleId, target.Provisioner.ExecutionRoleArn, verified.ExecutionRoleId,
+                    subnets, target.Network.SecurityGroupIds,
                     subnetSampleStartedAt));
         }
         catch (Exception error) when (IsReadUnavailable(error, cancellationToken))
         {
             return Failed(FargatePreflightStatus.AwsUnavailable);
         }
+    }
+
+    private sealed record VerifiedDefinition(int Revision, int Cpu, int Memory, string TaskRoleId, string ExecutionRoleId);
+
+    private async Task<(FargatePreflightStatus Status, VerifiedDefinition? Definition)> ReadApprovedDefinitionAsync(
+        RuntimeConfiguration configuration, InspectionTarget target, FargateContainerApproval approval, CancellationToken cancellationToken)
+    {
+        var described = await _ecs.DescribeTaskDefinitionAsync(
+            new DescribeTaskDefinitionRequest { TaskDefinition = target.Scope.TaskDefinitionArn }, cancellationToken).ConfigureAwait(false);
+        var definition = described.TaskDefinition;
+        if (definition is not { Status.Value: "ACTIVE" } || definition.TaskDefinitionArn != target.Scope.TaskDefinitionArn ||
+            definition.Revision is not int revision || revision <= 0 ||
+            !target.Scope.TaskDefinitionArn.EndsWith(":" + revision.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
+        {
+            return (FargatePreflightStatus.TaskDefinitionMismatch, null);
+        }
+        if (!ValidPlatform(definition, target.Profile.Platform))
+        {
+            return (FargatePreflightStatus.TaskPlatformMismatch, null);
+        }
+        if (!int.TryParse(definition.Cpu, NumberStyles.None, CultureInfo.InvariantCulture, out int cpu) ||
+            !int.TryParse(definition.Memory, NumberStyles.None, CultureInfo.InvariantCulture, out int memory) || !ValidTaskSize(cpu, memory))
+        {
+            return (FargatePreflightStatus.InvalidTaskSize, null);
+        }
+        if (!ValidContainer(definition, target.Provisioner.RunnerContainer, approval))
+        {
+            return (FargatePreflightStatus.ContainerUnapproved, null);
+        }
+        if (definition.TaskRoleArn != target.Provisioner.BootstrapRoleArn || definition.ExecutionRoleArn != target.Provisioner.ExecutionRoleArn)
+        {
+            return (FargatePreflightStatus.RoleMismatch, null);
+        }
+        string? taskRoleId = await ReadRoleIdAsync(definition.TaskRoleArn, cancellationToken).ConfigureAwait(false);
+        string? executionRoleId = await ReadRoleIdAsync(definition.ExecutionRoleArn, cancellationToken).ConfigureAwait(false);
+        if (!approval.HasDistinctRolePins || taskRoleId is null || executionRoleId is null ||
+            taskRoleId != approval.TaskRoleId || executionRoleId != approval.ExecutionRoleId ||
+            (configuration.Mode == ControllerMode.Active &&
+             !await IsControllerIsolatedAsync(configuration, taskRoleId, executionRoleId, cancellationToken).ConfigureAwait(false)))
+        {
+            return (FargatePreflightStatus.RoleMismatch, null);
+        }
+        return (FargatePreflightStatus.Verified, new VerifiedDefinition(revision, cpu, memory, taskRoleId, executionRoleId));
     }
 
     private async Task<bool> IsClusterActiveAsync(string clusterArn, CancellationToken cancellationToken)
@@ -171,6 +190,43 @@ public sealed partial class FargateProfileInspector
             }
         }
         return false;
+    }
+
+    private async Task<bool> IsControllerIsolatedAsync(RuntimeConfiguration configuration, string taskRoleId,
+        string executionRoleId, CancellationToken cancellationToken)
+    {
+        if (_readCaller is null)
+        {
+            return false;
+        }
+
+        var caller = await _readCaller(cancellationToken).ConfigureAwait(false);
+        if (caller?.Account != configuration.Aws.Account ||
+            caller.Arn?.Split(':') is not ["arn", var partition, "sts", "", var account, var resource] ||
+            account != caller.Account || resource.Split('/') is not ["assumed-role", { Length: > 0 } name, { Length: > 0 } session] ||
+            !IsIamName(name) || !IsIamName(session) || session.Length < 2 ||
+            caller.UserId?.Split(':') is not [var roleId, var principalSession] || principalSession != session ||
+            !FargateContainerApproval.IsRoleId(roleId) || roleId == taskRoleId || roleId == executionRoleId)
+        {
+            return false;
+        }
+
+        foreach (var profile in configuration.Profiles)
+        {
+            if (profile.State == RunnerProfileState.Disabled || profile.Provisioner is not FargateProvisionerConfiguration runner)
+            {
+                continue;
+            }
+            if (!runner.BootstrapRoleArn.StartsWith($"arn:{partition}:iam::{account}:role/", StringComparison.Ordinal) ||
+                FargateControllerCaller.SharesRunnerRole(runner, name))
+            {
+                return false;
+            }
+        }
+        return true;
+
+        static bool IsIamName(string value) => value.Length <= 64 &&
+            value.All(static ch => char.IsAsciiLetterOrDigit(ch) || ch is '_' or '+' or '=' or ',' or '.' or '@' or '-');
     }
 
     private async Task<string?> ReadRoleIdAsync(string arn, CancellationToken cancellationToken)

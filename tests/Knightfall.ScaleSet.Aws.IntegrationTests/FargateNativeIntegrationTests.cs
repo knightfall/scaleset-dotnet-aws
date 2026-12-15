@@ -178,5 +178,5 @@ public sealed class FargateNativeIntegrationTests
     }
 
     private static Task<FargatePreflightResult> PreflightAsync(FargateNativeFixture aws, string definition, CancellationToken token) =>
-        aws.Inspector.ResolvePreflightAsync(aws.ConfigurationFor(definition), FargateNativeFixture.ProfileId, FargateNativeFixture.Approval, token);
+        aws.Inspector.ResolvePreflightAsync(aws.ConfigurationFor(definition), FargateNativeFixture.ProfileId, aws.Approval, token);
 }
