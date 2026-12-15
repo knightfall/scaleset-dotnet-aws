@@ -46,6 +46,8 @@ Live evidence is limited to the recorded upstream GitHub.com repository canary. 
 
 ## Pending target checks
 
+Use a separate [qualification record](qualification-record.md) for each candidate and target.
+
 Record each item as passed, failed, or pending with its UTC timestamp, operator, AWS account and Region, GitHub target and credential type, controller and runner image digests or AMI, resolved Launch Template or task-definition revisions, runtime SHA-256 and generation, and a sanitized evidence link. Include the matching profile and operation names where applicable. Keep credential material, handoff plaintext, and authorization headers out of the evidence. Changes to identity, platform, network, trust configuration or immutable artifacts require the affected checks to be repeated.
 
 ### Ownership and network placement
