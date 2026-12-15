@@ -21,6 +21,7 @@ export interface DeploymentAttempt {
   readonly generation: string;
   readonly runtimeSha256: string;
   readonly templateSha256: string;
+  readonly importedTableId?: string;
   readonly base: string | null;
   readonly name: string;
   readonly stackId: string | null;
@@ -100,6 +101,8 @@ export function readAttempt(path: string): DeploymentAttempt {
     typeof data.generation !== "string" ||
     typeof data.runtimeSha256 !== "string" ||
     typeof data.templateSha256 !== "string" ||
+    (data.importedTableId !== undefined &&
+      typeof data.importedTableId !== "string") ||
     (data.base !== null && typeof data.base !== "string") ||
     typeof data.name !== "string" ||
     !changeSetName.test(data.name) ||

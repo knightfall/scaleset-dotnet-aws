@@ -33,6 +33,7 @@ import {
 } from "./deployment-recovery.ts";
 import type { DeploymentAttempt } from "./deployment-recovery.ts";
 import { validateFargatePreflight, validRoleId } from "./fargate-preflight.ts";
+import { importedTableGuard } from "./imported-table.ts";
 import { resolveImportedEncryption } from "./imported-encryption.ts";
 import {
   runtimeCopySource,
@@ -371,6 +372,16 @@ export function deployController(
         "The recovery record does not match the exact reviewed deployment inputs.",
       );
     }
+    const imported =
+      runtime.spec.tracking.table.type === "import"
+        ? importedTableGuard(runtime, awsObject, attempt?.importedTableId)
+        : undefined;
+    if (attempt && Boolean(imported) !== Boolean(attempt.importedTableId)) {
+      throw new Error(
+        "The recovery record does not match the imported table binding.",
+      );
+    }
+
     if (target.inspectReview !== undefined) {
       const stackId = attempt?.stackId;
       if (
@@ -417,6 +428,9 @@ export function deployController(
       ) {
         throw new Error("The recovery evidence changed during inspection.");
       }
+      // A marker pins even an otherwise empty review stack. Never authorize
+      // manual cleanup when the claim may have committed.
+      imported?.inspect(undefined, "initial");
       return stackId;
     }
     const assembly = join(workspace, "assembly");
@@ -486,6 +500,7 @@ export function deployController(
           "The deployed stack does not confirm the exact candidate generation and digest.",
         );
       }
+      imported?.inspect(preparedFor, "established");
       finishAttempt(journalPath, recovery.name);
     }
 
@@ -495,6 +510,7 @@ export function deployController(
         attempt.stackId &&
         templateMatches(attempt.stackId)
       ) {
+        imported?.inspect(attempt.stackId, "established");
         finishAttempt(journalPath, attempt.name);
         return;
       }
@@ -722,55 +738,16 @@ export function deployController(
         "--table-name",
         table,
       );
-      if (runtime.spec.tracking.table.type === "create") {
-        if (
-          serviceError(
-            described,
-            "ResourceNotFoundException",
-            "DescribeTable",
-          ) === undefined
-        ) {
-          throw new Error(
-            "The new stack's tracking table is present or could not be verified absent.",
-          );
-        }
-      } else {
-        const existing = object(
-          parseAwsObject(
-            commandResult(described, "Imported tracking table verification"),
-          ).Table,
+      if (
+        serviceError(
+          described,
+          "ResourceNotFoundException",
+          "DescribeTable",
+        ) === undefined
+      ) {
+        throw new Error(
+          "The new stack's tracking table is present or could not be verified absent.",
         );
-        const arn = field(existing, "TableArn");
-        if (
-          existing.TableName !== table ||
-          existing.TableStatus !== "ACTIVE" ||
-          arn !==
-            `arn:${awsPartition(region)}:dynamodb:${region}:${account}:table/${table}`
-        ) {
-          throw new Error(
-            "The imported tracking table does not belong to the target deployment scope.",
-          );
-        }
-        const query = awsObject(
-          "Imported tracking table catalog read",
-          "dynamodb",
-          "query",
-          "--table-name",
-          table,
-          "--consistent-read",
-          "--limit",
-          "1",
-          "--no-paginate",
-          "--key-condition-expression",
-          "PK = :deployment",
-          "--expression-attribute-values",
-          JSON.stringify({ ":deployment": { S: `ENV#${identity}` } }),
-        );
-        if (query.Count !== 0 || query.LastEvaluatedKey !== undefined) {
-          throw new Error(
-            "The imported table already holds state for this deployment.",
-          );
-        }
       }
     }
 
@@ -821,10 +798,21 @@ export function deployController(
           "The rejected change set has no verified cleanup receipt.",
         );
       }
+      if (base === null) imported?.inspect(undefined, "initial");
       if (changeSet) discardPrepared(attempt);
       changeSet = undefined;
     }
-    if (base === null) checkFreshTracking();
+    const binding = imported?.inspect(
+      prior ? field(prior, "StackId") : undefined,
+      base !== null
+        ? "established"
+        : decision === "execute"
+          ? "claimed"
+          : "initial",
+    );
+    const mayDiscard =
+      decision === undefined && !(base === null && binding?.claimed);
+    if (base === null && !imported) checkFreshTracking();
     checkRetirement?.();
     checkEncryption(false);
     if (!changeSet) {
@@ -844,6 +832,7 @@ export function deployController(
         generation,
         runtimeSha256: compiled.sha256,
         templateSha256,
+        ...(binding ? { importedTableId: binding.tableId } : {}),
         base,
         name: newChangeSetName(),
         stackId: retainedStack,
@@ -890,7 +879,7 @@ export function deployController(
     const changeSetId = field(changeSet, "ChangeSetId");
     const preparedFor = field(changeSet, "StackId");
     if (
-      decision === undefined &&
+      mayDiscard &&
       changeSet.Status === "FAILED" &&
       changeSet.ExecutionStatus === "UNAVAILABLE"
     ) {
@@ -930,17 +919,27 @@ export function deployController(
           "The authoritative stack changed before change set execution.",
         );
       }
-      if (base === null) checkFreshTracking();
+      if (base === null && !imported) checkFreshTracking();
       checkRetirement?.();
       checkEncryption(true);
     } catch (error) {
-      if (decision === undefined) {
+      if (mayDiscard) {
         decide(journalPath, attempt.name, "discard");
         discardPrepared(attempt);
       }
       throw error;
     }
 
+    // Preserve the exact prepared change set and receipt on ambiguous claims.
+    // A resume may recognize its own marker, never delete or transfer it.
+    if (imported) {
+      if (base === null && decision !== "execute") imported.claim(preparedFor);
+      else
+        imported.inspect(
+          preparedFor,
+          base === null ? "claimed" : "established",
+        );
+    }
     decide(journalPath, attempt.name, "execute");
     commandResult(
       aws(

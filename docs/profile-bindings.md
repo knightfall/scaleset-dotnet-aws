@@ -7,7 +7,7 @@ Start with [the mixed profile template](examples/mixed-profile-bindings.yaml). I
 | Configuration | Record and verify |
 | --- | --- |
 | `metadata.name`, `spec.aws`, profile `id` | Keep the deployment identity `<account>:<region>:<metadata.name>` and each profile ID stable through updates. Use the same identity in the runner bootstrap settings. |
-| `spec.tracking.table` | Use `import` with an existing table and pass table preflight. Use `create` for a new CDK-managed retained table named `<metadata.name>-runner-lifecycle`. Keep the exact table name in each bootstrap configuration. |
+| `spec.tracking.table` | Use `import` only for a [reserved, exclusive table](operator-runbook.md#reserve-an-imported-lifecycle-table) and pass table preflight. Use `create` for a new CDK-managed retained table named `<metadata.name>-runner-lifecycle`. Keep the exact table name in each bootstrap configuration. |
 | `spec.networks` | Supply the existing VPC, exact subnet IDs and their Availability Zones, and security group IDs. Verify that the selected subnets, routes, and security groups support the provider's intended private networking and egress. |
 | `spec.ecsClusters` | `create` manages the named cluster. `import` references the exact existing cluster ARN. The controller and Fargate runner profiles select a named cluster entry. |
 | `spec.github` and profile `github` | Verify the canonical GitHub scope, existing runner group, unique scale-set name, and managed labels. Include the scale-set name in the labels and keep labels disjoint per scope. `existing` can pin a positive quoted decimal `scaleSetId`. `create-if-missing` can create the scale set in the existing group and omits the ID. |

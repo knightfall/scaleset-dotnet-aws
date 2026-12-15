@@ -109,7 +109,9 @@ requests on the shared emulator. Other collections still run in parallel.
 To diagnose contention, use
 `make check-lifecycle MINISTACK_TEST_OPTIONS='--max-threads 1 --parallel none'`.
 
-The standalone `make check-integration` target also exercises the YAML emitter.
+`make check-integration` exercises the YAML emitter and requires AWS CLI v2
+for `make check-imported-table`. This test passes synthetic credentials and
+an explicit loopback endpoint to the CLI in an isolated environment.
 Run `make restore-cdk` first to install its pinned dependencies. The
 [released SDK baseline](docs/dependency-baseline.md) records package versions
 and session-recovery limits. Maintainers can follow the
