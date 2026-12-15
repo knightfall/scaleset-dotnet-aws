@@ -976,7 +976,6 @@ test("mixed launch policies bind each EC2 template to its network and each Farga
 test("active profiles alone supply provider permissions, event rules and role-scoped bootstrap actions", () => {
   for (const [name, ec2, ecs] of [
     ["ec2-only-pinned", true, false],
-    ["ec2-only-latest", true, false],
     ["fargate-only", false, true],
     ["mixed-ec2-fargate", true, true],
   ] as const) {
@@ -1141,6 +1140,7 @@ test("only an active qualified EC2 role receives the supervisor STATUS policy", 
     () =>
       rewrite(config, {
         ...spec,
+        mode: "dry-run",
         profiles: [
           {
             ...qualified,

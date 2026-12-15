@@ -34,7 +34,7 @@ An inventory-related capacity series disappears when evidence becomes incomplete
 | `dynamodb.conflicts` | `{operation}` | A transaction returns a typed conflict. The transaction's items and keys are excluded. |
 | `effect.rebuild.pages` | `{page}` | Pages actually read by a bounded active-effect rebuild pass. |
 | `ec2.az_failovers` | `{operation}` | A launch is attempted for an alternate AZ intent after the first intent's definite rejection. |
-| `ec2.template_drifts` | `{operation}` | Preflight finds an incompatible alias target, or exact send preflight observes a changed alias version. Multiple checks may observe the same drift. |
+| `ec2.template_drifts` | `{operation}` | Dry-run preflight finds an incompatible alias target. Multiple checks may observe the same drift. |
 | `handoff.operations`, `handoff.duration` | `{operation}`, `s` | Controller or bootstrap handoff boundary named by the operation. Publication, consumption, and revocation are separately observed. |
 | `startup.duration`, `startup.observations` | `s`, `{operation}` | Time to and count of startup evidence observed by the named operation. Runner readiness and GitHub completion each require independent evidence. |
 

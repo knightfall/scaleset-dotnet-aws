@@ -111,8 +111,8 @@
           "instanceProfileArn": "arn:aws:iam::111122223333:instance-profile/runner-linux-bootstrap",
           "launchTemplateId": "lt-0123456789abcdef0",
           "launchTemplateVersion": {
-            "name": "$Latest",
-            "type": "alias"
+            "type": "pinned",
+            "version": "12"
           },
           "network": "runner-private",
           "type": "ec2"

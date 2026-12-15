@@ -76,7 +76,7 @@ public sealed partial class DirectEc2IntegrationTests
     }
 
     [Fact]
-    public async Task NativeAliasDriftFreezesNewLaunchesAndRetainsTheAlternateZoneInstanceAcrossReplacement()
+    public async Task DiagnosticAliasDriftCannotChangeThePinnedLaunchOrExistingInstanceAcrossReplacement()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(45));
@@ -86,7 +86,7 @@ public sealed partial class DirectEc2IntegrationTests
         using var fixture = await DirectEc2Fixture.CreateAsync(cloud.Endpoint, cloud.Controller.Credentials,
             cloud.Controller.Ec2, cloud.Controller.Iam, Account, Region, role.Arn, token);
         var clock = new FixtureClock();
-        var configuration = await fixture.ConfigurationAsync(cloud.TableName, "$Latest", token);
+        var configuration = await fixture.ConfigurationAsync(cloud.TableName, "1", token);
         using var inspector = fixture.Inspector(clock);
         foreach (string selector in new[] { "1", "$Default", "$Latest" })
         {
@@ -133,7 +133,8 @@ public sealed partial class DirectEc2IntegrationTests
             (native.InstanceId, native.SubnetId, native.Placement.AvailabilityZone, native.State.Name.Value));
 
         Assert.Equal(2, await fixture.AddRevisionAsync(cloud.Controller.Ec2, requireImdsV2: false, token));
-        var invalid = await inspector.ResolvePreflightAsync(configuration, key.ProfileId, token);
+        var diagnostic = await fixture.ConfigurationAsync(cloud.TableName, "$Latest", token);
+        var invalid = await inspector.ResolvePreflightAsync(diagnostic, key.ProfileId, token);
         Assert.Equal((Ec2PreflightStatus.ImdsV2Required, 2L), (invalid.Status, invalid.ObservedVersionNumber));
         foreach (string selector in new[] { "1", "$Default" })
         {
@@ -141,24 +142,29 @@ public sealed partial class DirectEc2IntegrationTests
             var preflight = await inspector.ResolvePreflightAsync(unchanged, key.ProfileId, token);
             Assert.Equal((Ec2PreflightStatus.Verified, 1L), (preflight.Status, preflight.ObservedVersionNumber));
         }
-        var frozen = await backend.ReadAsync(owner.Lease, token);
-        Assert.True(frozen.IsComplete);
-        Assert.Null(frozen.LaunchHeadroom);
-        Assert.Equal(executor.Binding, Assert.Single(frozen.Resources).Binding);
+        var pinned = await backend.ReadAsync(owner.Lease, token);
+        Assert.True(pinned.IsComplete);
+        Assert.NotNull(pinned.LaunchHeadroom);
+        Assert.Equal(executor.Binding, Assert.Single(pinned.Resources).Binding);
         await ReconcileAsync(backend, owner, catalog, token);
-        Assert.Equal(2, fixture.Wire.Calls("RunInstances").Length);
+        var launches = fixture.Wire.Calls("RunInstances");
+        Assert.Equal(3, launches.Length);
+        Assert.All(launches, launch => Assert.Equal("1", launch["LaunchTemplate.Version"]));
+        Assert.NotEqual(launches[1]["ClientToken"], launches[2]["ClientToken"]);
 
         var replacementStore = new DynamoDbLifecycleStore(cloud.Controller.DynamoDb, cloud.TableName, clock);
         var successor = await ReplaceAsync(replacementStore, configuration, owner.Lease, clock, token);
         using var replacementInspector = fixture.Inspector(clock);
         using var replacementProvider = fixture.Provider(configuration, key, clock);
         var replacement = Backend(configuration, profile, key, replacementInspector, replacementProvider, replacementStore, clock);
-        var surviving = Assert.Single((await replacement.ReadAsync(successor.Lease, token)).Resources);
+        var resources = (await replacement.ReadAsync(successor.Lease, token)).Resources;
+        Assert.Equal(2, resources.Length);
+        var surviving = Assert.Single(resources, resource => resource.Binding == executor.Binding);
         Assert.Equal(executor.Binding, surviving.Binding);
         Assert.Equal(ExecutorResourceState.Running, surviving.Observation?.State);
         Assert.Equal(executor, await replacementStore.ReadExecutorAsync(key, executor.Binding.AllocationId, token));
         await ReconcileAsync(replacement, successor, catalog, token);
-        Assert.Equal(2, fixture.Wire.Calls("RunInstances").Length);
+        Assert.Equal(3, fixture.Wire.Calls("RunInstances").Length);
         Assert.Empty(fixture.Wire.Calls("TerminateInstances"));
     }
 

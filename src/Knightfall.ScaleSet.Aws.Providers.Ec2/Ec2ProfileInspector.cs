@@ -48,7 +48,9 @@ public sealed partial class Ec2ProfileInspector : IDisposable
         var target = GetTarget(configuration, profileId);
         var profile = TelemetryProfile.From(target.Profile);
         using var operation = Ec2Diagnostics.Start("launch_template", profile, cancellationToken);
-        var result = await ResolvePreflightAsync(target, cancellationToken).ConfigureAwait(false);
+        var result = configuration.Mode != ControllerMode.DryRun && target.Provisioner.LaunchTemplateVersion is not PinnedLaunchTemplateVersion
+            ? Failed(Ec2PreflightStatus.TemplateIdentityMismatch)
+            : await ResolvePreflightAsync(target, cancellationToken).ConfigureAwait(false);
         string outcome = result.Status switch
         {
             Ec2PreflightStatus.Verified => "success",

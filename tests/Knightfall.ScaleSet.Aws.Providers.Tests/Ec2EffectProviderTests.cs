@@ -209,7 +209,7 @@ public sealed class Ec2EffectProviderTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task DispatchRejectsAliasDriftAndOnlyHealthyAliasEvidenceObsoletesThePlan(bool healthy)
+    public async Task DispatchHoldsUnexpectedVersionWithoutObsoletingThePinnedPlan(bool healthy)
     {
         var ct = TestContext.Current.CancellationToken;
         var config = await ConfigurationAsync(ct, active: true);
@@ -222,7 +222,9 @@ public sealed class Ec2EffectProviderTests
         var check = await provider.CheckAsync(Envelope(config, request), Catalog, ct);
 
         Assert.False(check?.Eligible);
-        Assert.Equal(healthy, check?.DefinitivelyObsolete);
+        Assert.False(check?.DefinitivelyObsolete);
+        var mismatched = request with { LaunchTemplateVersion = 13 };
+        Assert.Null(await provider.SendAsync(Envelope(config, mismatched), Attempt, ct));
         Assert.DoesNotContain(cloud.Requests, item => item["Action"] == "RunInstances");
     }
 

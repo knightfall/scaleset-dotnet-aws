@@ -48,6 +48,48 @@
     },
     "spec": {
       "type": "object",
+      "if": {
+        "required": ["mode"],
+        "properties": {
+          "mode": {
+            "const": "active"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "profiles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "state": {
+                    "enum": ["active", "draining"]
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "provisioner": {
+                    "type": "object",
+                    "properties": {
+                      "launchTemplateVersion": {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "const": "pinned"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "additionalProperties": false,
       "required": [
         "aws",
@@ -489,6 +531,7 @@
             "type": { "const": "pinned" },
             "version": {
               "type": "string",
+              "maxLength": 19,
               "pattern": "^[1-9][0-9]*(?![\\s\\S])"
             }
           }
