@@ -24,18 +24,25 @@ build attestation and payload checks below before using the downloaded files.
 ## Verify the published manifest and payloads
 
 Resolve the release tag to its commit at the upstream GitHub repository. For an
-annotated tag, use the commit it points to. Run the following from a trusted
+annotated tag, use the commit it points to. Match it to the independent approval
+record and take the run ID, attempt and manifest digest from that record.
+Stop if the record is missing or disagrees. Run the following from a trusted
 checkout of that exact commit. The verifier reads the authenticated manifest and
 checks the exact asset set and every payload digest, including the OCI archives
 and their SBOMs. Complete this check before loading an archive or pushing to ECR.
 
 ```sh
 commit="<verified-40-character-tag-commit>"
+candidate_run_id="<approved-run-id>"
+candidate_attempt="<approved-attempt>"
+candidate_manifest_sha256="<approved-manifest-sha256>"
 test "$(git rev-parse HEAD)" = "$commit" || exit 1
 gh attestation verify "$download_dir/release.json" --repo "$repo" \
   --signer-workflow "$repo/.github/workflows/release-candidate.yml" \
   --source-ref refs/heads/main --source-digest "$commit" --deny-self-hosted-runners || exit 1
-python3 .github/release/candidate.py verify "$download_dir" --commit "$commit" || exit 1
+python3 .github/release/candidate.py verify "$download_dir" --commit "$commit" \
+  --run-id "$candidate_run_id" --attempt "$candidate_attempt" \
+  --manifest-sha256 "$candidate_manifest_sha256" || exit 1
 ```
 
 This also checks `SHA256SUMS` against the authenticated file set. You can use

@@ -9,8 +9,8 @@ checksums. Use the
 the operator's ECR repository and qualify it for deployment.
 
 GitHub Actions uses OIDC to sign the build provenance for `release.json`.
-The protected publish job uploads the verified OCI archives with its short-lived
-`GITHUB_TOKEN` to GitHub Releases. Operators authenticate separately to their
+Only the protected publish job mints a short-lived installation token for a
+dedicated GitHub App. Its ordinary `GITHUB_TOKEN` has read access. Operators authenticate separately to their
 own ECR registry when importing an archive. [GitHub artifact attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) · [GitHub Actions job token](https://docs.github.com/en/actions/concepts/security/github_token)
 
 ## Configure protections once
@@ -23,7 +23,9 @@ own ECR registry when importing an archive. [GitHub artifact attestations](https
   [review rules](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-a-pull-request-before-merging)
   to workflow changes too. Keep the bypass list empty. Protect all
   `refs/tags/v*` against updates and deletion with an empty bypass list. Require
-  a separate creation rule with repository administrators as its only bypass.
+  a separate creation restriction with exactly one always-bypass actor, the
+  publisher GitHub App (`Integration`, numeric App ID). Give it no bypass for
+  updates, deletion or `main`.
   Enable immutable releases in the repository settings.
 - Create a `production` environment. Select the deployment branch policy
   **Selected branches and tags**, with a single branch rule for `main`.
@@ -34,9 +36,52 @@ own ECR registry when importing an archive. [GitHub artifact attestations](https
   with **Administration** read access, the required **Metadata** read access,
   and an expiration. The workflow uses it for the immutable-release setting,
   default branch and active repository rulesets. Candidate retrieval,
-  attestation verification, and publication use the job's `GITHUB_TOKEN`.
+  environment and approval history checks, and attestation verification use
+  the job's read-only `GITHUB_TOKEN`.
+- Install a dedicated publisher App only on this repository with **Contents**
+  write and the required **Metadata** read. Give it no Actions, Workflows or
+  Administration write. Set the repository variable `RELEASE_PUBLISHER_APP_ID`
+  to the numeric App ID used by the tag rule. Store
+  `RELEASE_PUBLISHER_PRIVATE_KEY` only in `production`. Keep both credentials
+  out of repository and organization secrets. Limit key generation, rotation
+  and access to the trusted administrators. The pinned
+  [token action](https://github.com/actions/create-github-app-token/tree/f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc)
+  requests Contents write for this repository and revokes the token on exit.
 
-Before creating the tag, qualify the **exact token** intended for production.
+## Qualify publisher authority
+
+A [Contents writer can create releases and upload assets](https://docs.github.com/en/rest/releases/releases#create-a-release).
+A protected tag alone cannot protect a mutable draft. Use a trusted
+administrative custodian to dispatch, and a different, individually named
+production reviewer to approve. In a personal repository the custodian must
+be the owner. Only that custodian may administer the repository. Only that
+person and the **actual approver** may hold human write access, including
+through team membership or inherited grants. Keep other contributors at Read
+or Triage, using forks. Where those roles are unavailable, remove collaborator
+write access before proceeding. The two custodians of the approved run are
+trusted for draft integrity. Neither may create a protected tag directly.
+
+Before each dispatch, obtain a signed-off effective permissions inventory.
+Check the [collaborator list](https://docs.github.com/en/rest/collaborators/collaborators#list-repository-collaborators),
+inherited rules, owner and enterprise powers, enabled Apps, deploy keys,
+tokens, other environments, workflows at every runnable ref and the identities
+that can change them. Require the publisher to be the sole automation with
+release write access. Account for every other way to obtain Contents write.
+Review all existing tags, releases and drafts for provenance and ownership.
+Freeze permission and key changes during promotion. If an exception is
+necessary or any authority is unknown, hold publication.
+
+In an authorized isolated qualification repository with equivalent rules,
+confirm a separate contributor cannot create a release on a protected test tag
+or upload an asset to a test draft. Confirm the App can complete the approved
+flow with a new test version, the correct target commit, all asset digests
+and enforced immutability. Check the published bundle independently. Never
+use production for negative tests. Retain the sanitized principal and grant
+inventory, test outcomes, run IDs and reviewer sign-off. The workflow checks
+visible collaborators and the [actual approval](https://docs.github.com/en/rest/actions/workflow-runs#get-the-review-history-for-a-workflow-run)
+twice. It cannot enumerate every installation or prove external controls.
+
+Before dispatch, qualify the **exact token** intended for production.
 To check the stored token, dispatch **Check production release settings** on the
 selected `main` commit. A production reviewer approves the read-only job. It
 uses the existing environment secret and reports only a sanitized result. It
@@ -51,7 +96,7 @@ gh workflow run release-settings.yml --repo "$repo" --ref main
 ```
 
 Record the run and attempt for the selected commit after **Check the stored
-production credential before tagging** succeeds. Immediately before tagging,
+production credential before tagging** succeeds. Immediately before dispatch,
 check that `RELEASE_SETTINGS_READ_TOKEN` is still present as a `production`
 environment secret and its update time predates that job's start. Repeat the
 check if the secret or the selected commit changes. The protected publish job
@@ -65,6 +110,7 @@ Save only the pass or fail result.
 read -r -s -p 'Release settings token: ' release_settings_token
 printf '\n'
 GITHUB_REPOSITORY=knightfall/scaleset-dotnet-aws \
+  RELEASE_PUBLISHER_APP_ID="<dedicated-numeric-app-id>" \
   RELEASE_SETTINGS_READ_TOKEN="$release_settings_token" \
   bash .github/release/production.sh --settings-only
 unset release_settings_token
@@ -87,7 +133,7 @@ Every push to `main` builds both native architectures. A manual dispatch on `mai
    When updating the [scanner pins](../../.github/release/scanner.py), review both Linux release checksums from [Grype](https://github.com/anchore/grype/releases/tag/v0.122.1) and [Syft](https://github.com/anchore/syft/releases/tag/v1.57.2). Independently hash the extracted regular executables for both architectures. Commit both sets of hashes with the versions and review report format changes before running a candidate.
    Both native jobs verify the Docker client and daemon versions against the Engine version pinned in the workflow before building.
 3. [Download and verify the candidate](VERIFYING.md#inspect-an-actions-candidate). Record its run ID, attempt and verified manifest SHA-256 for dispatch. At inspection and again after approval, the sealed artifact and both Grype database builds must be at most 72 hours old. The 30-day artifact retention is for inspection and evidence. If the build needs a retry or evidence ages out, rerun all candidate jobs or dispatch a new candidate from the same main head and review the new attempt.
-4. Confirm that the exact production settings token passed the read-only check and remains valid. Create the release tag at the selected commit with the authorized release identity. Check the tag, CI run, and candidate run before dispatch. Dispatch from `main` while it points to that commit.
+4. Confirm that the exact production settings token passed the read-only check and remains valid. Choose an unused version with no tag, draft or release. Leave tag creation to the approved publisher. Check the CI run and candidate run before dispatch. Dispatch from `main` while it points to that commit.
 
 ```sh
 repo=knightfall/scaleset-dotnet-aws
@@ -103,22 +149,29 @@ gh workflow run release.yml --repo "$repo" --ref main \
 
 ## Approve publication
 
-The verification job checks the tag, exact main CI and candidate attempt,
+The verification job checks that the tag is unused and main still matches. It checks the exact main CI and candidate attempt,
 build provenance, payload digests and freshness before `production` approval. Compare
 its run summary with the recorded commit, tag, candidate run, attempt, artifact
 ID and manifest digest. The protected job rechecks the exact attempt and
 artifact ID, downloads that artifact, rechecks the approved manifest SHA-256
 and every payload, and verifies the current branch, tag and production protections
-before publishing the bytes to the existing tag. A tag with a prerelease suffix produces a GitHub
-prerelease.
+before minting the App token. Start a fresh dispatch for every attempt to
+publish. The approval history is run-scoped, so publication rejects reruns.
+The App creates a new draft at the exact commit, uploads only the nine
+verified files, and checks the draft ID, author, target, asset IDs, names,
+sizes, states and SHA-256 digests before publishing that ID. Publication
+creates the tag. The job checks the immutable release and final tag commit.
+A prerelease suffix produces a GitHub prerelease.
 
-The workflow only accepts a tag at the dispatch commit. Review and dispatch
-again if main advanced before dispatch. Use a new version to supersede a
-published immutable release. If publication stops with an incomplete draft,
-inspect its assets and tag before removing that draft and retrying the same
-candidate. A candidate that has expired requires a new candidate run. Record
-the successful publication run, exact commit and candidate run in the release
-evidence. [Release creation behavior](https://cli.github.com/manual/gh_release_create)
+If a request times out or any check fails, stop. Inspect the draft, tag,
+release and audit events before any separate recovery decision. Preserve
+evidence. Never adopt a partial draft, retarget a tag or overwrite a release.
+Use a new version to supersede an immutable release. Keep an independent
+approval record with the tag, commit, candidate run ID, attempt, artifact ID,
+manifest digest, production approval and publication run so a consumer can
+reject another attested bundle for the same commit.
+[GitHub release API](https://docs.github.com/en/rest/releases/releases) ·
+[Release asset digests](https://docs.github.com/en/rest/releases/assets)
 
 After publication, verify the public release and its assets from a fresh
 directory. Qualify live AWS, GitHub and OTLP targets through the

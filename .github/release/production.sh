@@ -13,6 +13,8 @@ esac
 
 repo="repos/$GITHUB_REPOSITORY"
 [[ -n "${RELEASE_SETTINGS_READ_TOKEN:-}" ]] || fail 'Configure RELEASE_SETTINGS_READ_TOKEN in production.'
+[[ "${RELEASE_PUBLISHER_APP_ID:-}" =~ ^[1-9][0-9]{0,14}$ && "$RELEASE_PUBLISHER_APP_ID" != 15368 ]] ||
+  fail 'Configure a dedicated RELEASE_PUBLISHER_APP_ID for this repository.'
 settings_token=$RELEASE_SETTINGS_READ_TOKEN
 unset RELEASE_SETTINGS_READ_TOKEN
 
@@ -36,7 +38,8 @@ while IFS= read -r id; do
   settings_read "$repo/rulesets/$id" >> "$rulesets" || fail 'Could not read an active repository ruleset.'
 done <<< "$ruleset_ids"
 unset settings_token
-jq -se --arg repo "$GITHUB_REPOSITORY" -f .github/release/production-rules.jq "$rulesets" > /dev/null 2>&1 ||
+jq -se --arg repo "$GITHUB_REPOSITORY" --argjson publisher "$RELEASE_PUBLISHER_APP_ID" \
+  -f .github/release/production-rules.jq "$rulesets" > /dev/null 2>&1 ||
   fail 'Required main and release-tag rulesets or explicit bypass evidence are missing. Check rule targeting, enforcement and settings token visibility.'
 
 if [[ "${1:-}" == --settings-only ]]; then

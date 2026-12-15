@@ -12,7 +12,7 @@ def rules($target; $covered_patterns; $bypass):
 rules("branch"; ["refs/heads/main", "~DEFAULT_BRANCH", "~ALL"]; []) as $main
 | rules("tag"; ["refs/tags/v*", "~ALL"]; []) as $immutable
 | rules("tag"; ["refs/tags/v*", "~ALL"];
-    [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]) as $creation
+    [{"actor_id": $publisher, "actor_type": "Integration", "bypass_mode": "always"}]) as $creation
 | any($main[]; .type == "deletion")
   and any($main[]; .type == "non_fast_forward")
   and any($main[];

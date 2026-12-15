@@ -12,12 +12,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Reject a repository or organization credential with the same name
+      - name: Require production-only release credentials
         env:
-          RELEASE_SETTINGS_OUTSIDE_PRODUCTION: ${{ secrets.RELEASE_SETTINGS_READ_TOKEN != '' }}
+          OUTSIDE_PRODUCTION: ${{ secrets.RELEASE_SETTINGS_READ_TOKEN != '' || secrets.RELEASE_PUBLISHER_PRIVATE_KEY != '' }}
         run: |
-          if [[ "$RELEASE_SETTINGS_OUTSIDE_PRODUCTION" != false ]]; then
-            printf '%s\n' '::error::Configure RELEASE_SETTINGS_READ_TOKEN only in the production environment.'
+          if [[ "$OUTSIDE_PRODUCTION" != false ]]; then
+            printf '%s\n' '::error::Configure release credentials only in the production environment.'
             exit 1
           fi
 
@@ -39,5 +39,6 @@ jobs:
           persist-credentials: false
       - name: Verify the current repository rules
         env:
+          RELEASE_PUBLISHER_APP_ID: ${{ vars.RELEASE_PUBLISHER_APP_ID }}
           RELEASE_SETTINGS_READ_TOKEN: ${{ secrets.RELEASE_SETTINGS_READ_TOKEN }}
         run: bash .github/release/production.sh --settings-only
