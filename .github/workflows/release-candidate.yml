@@ -31,6 +31,9 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    outputs:
+      linux-x64: ${{ steps.tested.outputs.linux-x64 }}
+      linux-arm64: ${{ steps.tested.outputs.linux-arm64 }}
     strategy:
       fail-fast: false
       matrix:
@@ -79,52 +82,138 @@ jobs:
           test "$(docker version --format '{{.Server.Version}}')" = "$DOCKER_ENGINE_VERSION"
       - name: Build, inspect and smoke-test the OCI archive
         run: bash .github/release/build-controller.sh "$RID" "$RUNNER_TEMP/controller"
-      - uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
-        id: grype
+      - name: Record the smoke-tested archive before any scanner runs
+        id: tested
+        run: |
+          archive="$RUNNER_TEMP/controller/scaleset-aws-controller-$RID.tar.gz"
+          digest=$(sha256sum "$archive")
+          echo "$RID=${digest%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          grype-version: v0.122.1
-      - name: Scan the tested OCI archive
-        id: scan
+          name: controller-${{ matrix.rid }}-tested-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/controller/scaleset-aws-controller-${{ matrix.rid }}.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  scan:
+    name: ${{ matrix.tool }} on ${{ matrix.rid }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [grype, syft]
+        rid: [linux-x64, linux-arm64]
+        include:
+          - rid: linux-x64
+            arch: amd64
+            runner: ubuntu-24.04
+          - rid: linux-arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      TOOL: ${{ matrix.tool }}
+      ARCH: ${{ matrix.arch }}
+      RID: ${{ matrix.rid }}
+      TESTED: ${{ needs.build.outputs[matrix.rid] }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: controller-${{ matrix.rid }}-tested-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/controller
+      - name: Verify the scanner archive and executable
+        run: python3 .github/release/scanner.py "$TOOL" "$ARCH" "$RUNNER_TEMP/$TOOL"
+      - name: Inspect a copy of the smoke-tested bytes
         env:
-          GRYPE: ${{ steps.grype.outputs.cmd }}
           GRYPE_DB_VALIDATE_AGE: 'true'
           GRYPE_DB_MAX_ALLOWED_BUILT_AGE: '72h'
           GRYPE_DB_REQUIRE_UPDATE_CHECK: 'true'
-        run: |
-          archive="$RUNNER_TEMP/controller/scaleset-aws-controller-$RID.tar.gz"
-          "$GRYPE" "oci-archive:$archive" --fail-on high --output json --file "${archive%.tar.gz}.grype.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure() && steps.scan.outcome == 'failure'
-        with:
-          name: controller-scan-failed-${{ matrix.rid }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/controller/scaleset-aws-controller-${{ matrix.rid }}.grype.json
-          if-no-files-found: ignore
-          retention-days: 14
-      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        id: syft
-        with:
-          syft-version: v1.57.2
-      - name: Inventory the tested OCI archive
-        env:
-          SYFT: ${{ steps.syft.outputs.cmd }}
+          GRYPE_CHECK_FOR_APP_UPDATE: 'false'
           SYFT_CHECK_FOR_APP_UPDATE: 'false'
         run: |
           archive="$RUNNER_TEMP/controller/scaleset-aws-controller-$RID.tar.gz"
-          "$SYFT" scan "oci-archive:$archive" --source-name "${archive##*/}" \
-            --output "spdx-json=${archive%.tar.gz}.spdx.json"
-      - name: Verify the inventory and scan bind to the tested archived image
-        run: python3 .github/release/candidate.py check-image "$RUNNER_TEMP/controller" --rid "$RID"
+          printf '%s  %s\n' "$TESTED" "$archive" | sha256sum --check -
+          if [[ "$TOOL" == grype ]]; then
+            "$RUNNER_TEMP/grype" "oci-archive:$archive" --fail-on high --output json --file "${archive%.tar.gz}.grype.json"
+          else
+            "$RUNNER_TEMP/syft" scan "oci-archive:$archive" --source-name "${archive##*/}" \
+              --output "spdx-json=${archive%.tar.gz}.spdx.json"
+          fi
+          printf '%s  %s\n' "$TESTED" "$archive" | sha256sum --check -
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || failure()
         with:
-          name: controller-${{ matrix.rid }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/controller/
+          name: controller-${{ matrix.rid }}-${{ matrix.tool }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/controller/scaleset-aws-controller-${{ matrix.rid }}.${{ matrix.tool == 'grype' && 'grype' || 'spdx' }}.json
           if-no-files-found: error
           retention-days: 14
+
+  verify:
+    name: Match reports to the original native archives
+    needs: [build, scan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      manifest: ${{ steps.verify.outputs.manifest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: controller-linux-*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/inputs
+      - name: Assemble only the expected files from separate artifact directories
+        id: verify
+        env:
+          BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          X64: ${{ needs.build.outputs.linux-x64 }}
+          ARM64: ${{ needs.build.outputs.linux-arm64 }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$BUILD_SHA"
+          bundle="$RUNNER_TEMP/candidate"
+          mkdir "$bundle"
+          cp LICENSE "$bundle/"
+          for rid in linux-x64 linux-arm64; do
+            prefix="$RUNNER_TEMP/inputs/controller-$rid"
+            name="scaleset-aws-controller-$rid"
+            cp "$prefix-tested-$GITHUB_RUN_ATTEMPT/$name.tar.gz" "$bundle/"
+            cp "$prefix-grype-$GITHUB_RUN_ATTEMPT/$name.grype.json" "$bundle/"
+            cp "$prefix-syft-$GITHUB_RUN_ATTEMPT/$name.spdx.json" "$bundle/"
+          done
+          python3 .github/release/candidate.py prepare "$bundle" \
+            --commit "$BUILD_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --tested-x64 "$X64" --tested-arm64 "$ARM64"
+          digest=$(sha256sum "$bundle/release.json")
+          echo "manifest=${digest%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        if: github.event_name != 'pull_request'
+        with:
+          name: verified-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
 
   candidate:
     name: Seal the exact main candidate
     if: github.repository == 'knightfall/scaleset-dotnet-aws' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: build
+    needs: [build, verify]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -135,18 +224,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Require a single verified artifact ID before download
+        env:
+          VERIFIED_ID: ${{ needs.verify.outputs.artifact }}
+        run: '[[ "$VERIFIED_ID" =~ ^[1-9][0-9]*$ ]]'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: controller-linux-*-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/candidate
+          artifact-ids: ${{ needs.verify.outputs.artifact }}
           merge-multiple: true
-      - name: Record and verify checksums, source and run identity
+          path: ${{ runner.temp }}/candidate
+      - name: Recheck the native digests and verified bundle before attestation
+        env:
+          MANIFEST: ${{ needs.verify.outputs.manifest }}
+          X64: ${{ needs.build.outputs.linux-x64 }}
+          ARM64: ${{ needs.build.outputs.linux-arm64 }}
         run: |
-          cp LICENSE "$RUNNER_TEMP/candidate/LICENSE"
-          for operation in prepare verify; do
-            python3 .github/release/candidate.py "$operation" "$RUNNER_TEMP/candidate" \
-              --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
-          done
+          python3 .github/release/candidate.py verify "$RUNNER_TEMP/candidate" \
+            --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --tested-x64 "$X64" --tested-arm64 "$ARM64" --manifest-sha256 "$MANIFEST" --promotion
       - name: Attest the release manifest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
