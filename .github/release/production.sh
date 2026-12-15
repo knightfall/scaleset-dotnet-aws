@@ -46,8 +46,9 @@ fi
 
 gh api "$repo/environments/production" | jq -e '
   .can_admins_bypass == false and .deployment_branch_policy.custom_branch_policies == true
-  and any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length > 0))
-' > /dev/null || fail 'Production must have required reviewers, no administrator bypass and a custom deployment branch policy.'
+  and any(.protection_rules[]; .type == "required_reviewers" and .prevent_self_review == true
+    and (.reviewers | type == "array" and length > 0))
+' > /dev/null || fail 'Production must have required reviewers with self-review prevented, no administrator bypass and a custom deployment branch policy.'
 gh api "$repo/environments/production/deployment-branch-policies" | jq -e '
   .total_count == 1 and .branch_policies[0].name == "main" and .branch_policies[0].type == "branch"
 ' > /dev/null || fail 'Production must permit only the main branch.'
