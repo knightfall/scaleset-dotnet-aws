@@ -6,6 +6,7 @@ using Amazon.Runtime;
 using Amazon.Runtime.Internal;
 using Amazon.Runtime.Internal.Auth;
 using Amazon.Runtime.Internal.Util;
+using Knightfall.ScaleSet.Aws.Core.Configuration;
 using Knightfall.ScaleSet.Aws.Core.Lifecycle;
 using Knightfall.ScaleSet.Aws.Handoff;
 
@@ -14,18 +15,28 @@ namespace Knightfall.ScaleSet.Aws.RunnerBootstrap;
 /// <summary>Submits immutable HELLO bytes to the role's authenticated regional ingress.</summary>
 internal sealed class HelloEndpointRegistration
 {
-    private const int MaximumAttempts = 7;
+    private const int MaximumFailures = 7;
+    /// <summary>Even the shortest 16 backoffs exceed the registration deadline.</summary>
+    private const int MaximumSends = 16;
     private static readonly TimeSpan RetryBudget = TimeSpan.FromSeconds(25);
     private readonly HttpClient _http;
     private readonly Uri _endpoint;
     private readonly string _region;
+    private readonly string _service;
     private readonly AWSCredentials _credentials;
     private readonly TimeProvider _clock;
 
-    internal HelloEndpointRegistration(HttpClient http, string? endpoint, string region, AWSCredentials credentials, TimeProvider clock)
+    internal HelloEndpointRegistration(HttpClient http, string? endpoint, string region, AWSCredentials credentials, TimeProvider clock,
+        RunnerProvisionerType backend = RunnerProvisionerType.Ec2)
     {
         _http = http;
-        _endpoint = ValidateEndpoint(endpoint, region);
+        _service = backend switch
+        {
+            RunnerProvisionerType.Ec2 => "lambda",
+            RunnerProvisionerType.Fargate => "execute-api",
+            _ => throw new ArgumentOutOfRangeException(nameof(backend)),
+        };
+        _endpoint = ValidateEndpoint(endpoint, region, backend);
         _region = region;
         _credentials = credentials;
         _clock = clock;
@@ -48,9 +59,12 @@ internal sealed class HelloEndpointRegistration
         var token = lifetime.Token;
         try
         {
-            for (int attempt = 0; attempt < MaximumAttempts; attempt++)
+            int failures = 0;
+            bool uncertain = false;
+            for (int attempt = 0; attempt < MaximumSends; attempt++)
             {
                 token.ThrowIfCancellationRequested();
+                bool pending = false;
                 var credentials = await _credentials.GetCredentialsAsync().WaitAsync(token).ConfigureAwait(false);
                 using var request = Sign(payload, credentials);
                 try
@@ -62,9 +76,12 @@ internal sealed class HelloEndpointRegistration
                     {
                         return LifecycleWriteOutcome.Committed;
                     }
-                    if (!IsTransient(response.StatusCode))
+                    // A queued Fargate registration is not a broker confirmation.
+                    pending = _service == "execute-api" && response.StatusCode == HttpStatusCode.Accepted;
+                    if (!pending && !IsTransient(response.StatusCode))
                     {
-                        return LifecycleWriteOutcome.Conflict;
+                        return uncertain && response.StatusCode != HttpStatusCode.Conflict
+                            ? LifecycleWriteOutcome.Indeterminate : LifecycleWriteOutcome.Conflict;
                     }
                 }
                 catch (HttpRequestException error) when (error.HttpRequestError is HttpRequestError.Unknown or
@@ -77,7 +94,12 @@ internal sealed class HelloEndpointRegistration
                 {
                     // The HTTP transport's per-request timeout can expire before the registration budget.
                 }
-                if (attempt + 1 < MaximumAttempts)
+                uncertain = _service == "execute-api";
+                if (!pending && ++failures >= MaximumFailures)
+                {
+                    break;
+                }
+                if (attempt + 1 < MaximumSends)
                 {
                     int ceiling = Math.Min(250 << attempt, 4_000);
                     var delay = TimeSpan.FromMilliseconds(Random.Shared.Next(ceiling / 2, ceiling + 1));
@@ -103,14 +125,14 @@ internal sealed class HelloEndpointRegistration
         {
             throw new InvalidOperationException("HELLO registration requires temporary role credentials.");
         }
-        var awsRequest = new DefaultRequest(new HelloRequest(), "lambda")
+        var awsRequest = new DefaultRequest(new HelloRequest(), _service)
         {
-            Endpoint = _endpoint,
-            ResourcePath = "/",
+            Endpoint = new Uri(_endpoint.GetLeftPart(UriPartial.Authority)),
+            ResourcePath = _endpoint.AbsolutePath,
             HttpMethod = "POST",
             Content = payload,
             AuthenticationRegion = _region,
-            OverrideSigningServiceName = "lambda",
+            OverrideSigningServiceName = _service,
         };
         awsRequest.Headers.Add("Content-Type", "application/json");
         awsRequest.Headers.Add("X-Amz-Security-Token", credentials.Token);
@@ -133,12 +155,15 @@ internal sealed class HelloEndpointRegistration
         return request;
     }
 
-    private static Uri ValidateEndpoint(string? endpoint, string region)
+    private static Uri ValidateEndpoint(string? endpoint, string region, RunnerProvisionerType backend)
     {
-        string suffix = ".lambda-url." + region + ".on.aws";
+        bool gateway = backend == RunnerProvisionerType.Fargate;
+        string suffix = gateway ? ".execute-api." + region + ".amazonaws.com" : ".lambda-url." + region + ".on.aws";
+        string path = gateway ? "/v1/hello" : "/";
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
             uri.HostNameType != UriHostNameType.Dns || !uri.IsDefaultPort || uri.UserInfo.Length != 0 ||
-            uri.AbsolutePath != "/" || uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
+            uri.AbsolutePath != path || uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
+            (gateway && endpoint != "https://" + uri.IdnHost + path) ||
             !uri.IdnHost.EndsWith(suffix, StringComparison.Ordinal) || uri.IdnHost.Length == suffix.Length)
         {
             throw new ArgumentException("A regional AWS IAM HELLO endpoint URL is required.", nameof(endpoint));

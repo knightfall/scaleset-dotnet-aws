@@ -1,10 +1,12 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using Amazon.DynamoDBv2;
 using Amazon.Runtime;
+using Knightfall.ScaleSet.Aws.Core.Configuration;
 using Knightfall.ScaleSet.Aws.Core.Lifecycle;
 using Knightfall.ScaleSet.Aws.DynamoDb;
 using Knightfall.ScaleSet.Aws.Handoff;
@@ -20,7 +22,24 @@ public sealed class HelloEndpointRegistrationTests
     private const string Region = "ap-southeast-2";
     private const string Endpoint = "https://exampleid.lambda-url." + Region + ".on.aws/";
 
+    private const string Gateway = "https://abc0123456.execute-api.ap-southeast-2.amazonaws.com/v1/hello";
+
     [Theory]
+    [InlineData(Endpoint)]
+    [InlineData("https://abc0123456.execute-api.us-east-1.amazonaws.com/v1/hello")]
+    [InlineData("https://abc0123456.execute-api.ap-southeast-2.amazonaws.com/v1/hello?other=1")]
+    [InlineData("https://extra.abc0123456.execute-api.ap-southeast-2.amazonaws.com/v1/hello")]
+    [InlineData("https://abc0123456.execute-api.ap-southeast-2.amazonaws.com/v2/hello")]
+    [InlineData("https://abc0123456.execute-api.ap-southeast-2.amazonaws.com/unsafe/../v1/hello")]
+    public void FargateRequiresTheRegionalAdmissionRoute(string endpoint)
+    {
+        using var http = new HttpClient();
+        Assert.Throws<ArgumentException>(() => new HelloEndpointRegistration(http, endpoint, Region,
+            new SessionAWSCredentials("fixture", "fixture", "fixture"), TimeProvider.System, RunnerProvisionerType.Fargate));
+    }
+
+    [Theory]
+    [InlineData(Gateway)]
     [InlineData("http://exampleid.lambda-url.ap-southeast-2.on.aws/")]
     [InlineData("https://exampleid.lambda-url.us-east-1.on.aws/")]
     [InlineData("https://untrusted.exampleid.lambda-url.ap-southeast-2.on.aws/")]
@@ -54,6 +73,68 @@ public sealed class HelloEndpointRegistrationTests
         Assert.Equal(LifecycleWriteOutcome.Committed, await registration);
         Assert.Equal(2, wire.Attempts);
         Assert.Equal(JsonSerializer.SerializeToUtf8Bytes(recipient.Hello, BootstrapJson.Options), wire.FirstPayload);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NoContent, LifecycleWriteOutcome.Committed)]
+    [InlineData(HttpStatusCode.Conflict, LifecycleWriteOutcome.Conflict)]
+    [InlineData(HttpStatusCode.Forbidden, LifecycleWriteOutcome.Indeterminate)]
+    public async Task FargateWaitsForConfirmationAndResignsOnlyTheSameBody(HttpStatusCode result, LifecycleWriteOutcome expected)
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var key = JitRecipientKey.Create();
+        using var wire = new SigningWire((attempt, _) => attempt switch
+        {
+            1 => Respond(HttpStatusCode.Accepted),
+            2 => throw new HttpRequestException(HttpRequestError.ResponseEnded, "lost receipt"),
+            _ => Respond(result),
+        }, gateway: true);
+        using var http = new HttpClient(wire);
+        var clock = new RetryClock();
+        var registration = new HelloEndpointRegistration(http, Gateway, Region,
+            new SessionAWSCredentials("fixture-key", "fixture-secret", "fixture-session"), clock, RunnerProvisionerType.Fargate);
+        var receipt = registration.RegisterAsync(key.Hello, token);
+        await clock.ExpectBudgetAsync(token);
+        Assert.False(receipt.IsCompleted);
+        await clock.ReleaseRetryAsync(250, token);
+        await clock.ReleaseRetryAsync(500, token);
+        Assert.Equal(expected, await receipt);
+        Assert.Equal(3, wire.Attempts);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PendingReceiptsUseTheRegistrationDeadlineWithoutSpendingTheFailureAllowance(bool deadlineWins)
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var key = JitRecipientKey.Create();
+        using var wire = new SigningWire((attempt, _) =>
+            Respond(attempt == 9 ? HttpStatusCode.NoContent : HttpStatusCode.Accepted), gateway: true);
+        using var http = new HttpClient(wire);
+        var clock = new RetryClock();
+        var registration = new HelloEndpointRegistration(http, Gateway, Region,
+            new SessionAWSCredentials("fixture-key", "fixture-secret", "fixture-session"), clock, RunnerProvisionerType.Fargate);
+        var receipt = registration.RegisterAsync(key.Hello, token);
+        var deadline = await clock.ExpectBudgetAsync(token);
+        foreach (int ceiling in new[] { 250, 500, 1_000, 2_000, 4_000, 4_000, 4_000 })
+            await clock.ReleaseRetryAsync(ceiling, token);
+        Assert.False(receipt.IsCompleted);
+        var retry = await clock.TakeTimerAsync(token);
+        if (deadlineWins)
+        {
+            deadline.Fire();
+            Assert.Equal(LifecycleWriteOutcome.Indeterminate, await receipt);
+            retry.Fire();
+            Assert.Equal(8, wire.Attempts);
+        }
+        else
+        {
+            retry.Fire();
+            Assert.Equal(LifecycleWriteOutcome.Committed, await receipt);
+            Assert.Equal(9, wire.Attempts);
+        }
+        Assert.False(clock.HasPendingTimer);
     }
 
     [Fact]
@@ -157,20 +238,26 @@ public sealed class HelloEndpointRegistrationTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task DeadlineAndCallerCancellationStopSendsAndJitter(bool callerCancels, bool duringRequest)
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public async Task DeadlineAndCallerCancellationStopSendsAndJitter(bool callerCancels, bool duringRequest, bool gateway)
     {
         var token = TestContext.Current.CancellationToken;
         using var caller = CancellationTokenSource.CreateLinkedTokenSource(token);
         using var recipient = JitRecipientKey.Create();
         using var wire = new SigningWire((_, signal) => duringRequest
-            ? BlockRequestAsync(signal) : Respond(HttpStatusCode.TooManyRequests));
+            ? BlockRequestAsync(signal) : Respond(gateway ? HttpStatusCode.Accepted : HttpStatusCode.TooManyRequests), gateway);
         using var http = new HttpClient(wire);
         var clock = new RetryClock();
-        var registration = Registration(http, clock).RegisterAsync(recipient.Hello, caller.Token);
+        var client = gateway
+            ? new HelloEndpointRegistration(http, Gateway, Region,
+                new SessionAWSCredentials("fixture-key", "fixture-secret", "fixture-session"), clock, RunnerProvisionerType.Fargate)
+            : Registration(http, clock);
+        var registration = client.RegisterAsync(recipient.Hello, caller.Token);
 
         var budget = await clock.ExpectBudgetAsync(token);
         var backoff = duringRequest ? null : await clock.TakeTimerAsync(token);
@@ -325,7 +412,7 @@ public sealed class HelloEndpointRegistrationTests
     private static Task<HttpResponseMessage> BlockRequestAsync(CancellationToken token) =>
         new TaskCompletionSource<HttpResponseMessage>().Task.WaitAsync(token);
 
-    private sealed class SigningWire(Func<int, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
+    private sealed class SigningWire(Func<int, CancellationToken, Task<HttpResponseMessage>> respond, bool gateway = false) : HttpMessageHandler
     {
         private int _attempts;
 
@@ -337,7 +424,7 @@ public sealed class HelloEndpointRegistrationTests
         {
             int attempt = Interlocked.Increment(ref _attempts);
             Assert.Equal(HttpMethod.Post, request.Method);
-            Assert.Equal(Endpoint, request.RequestUri?.AbsoluteUri);
+            Assert.Equal(gateway ? Gateway : Endpoint, request.RequestUri?.AbsoluteUri);
             var content = Assert.IsType<ByteArrayContent>(request.Content);
             Assert.Equal("application/json", content.Headers.ContentType?.MediaType);
             byte[] body = await content.ReadAsByteArrayAsync(cancellationToken);
@@ -348,8 +435,22 @@ public sealed class HelloEndpointRegistrationTests
             Assert.Equal("fixture-session", Assert.Single(request.Headers.GetValues("X-Amz-Security-Token")));
             Assert.Equal("20260102T030405Z", Assert.Single(request.Headers.GetValues("X-Amz-Date")));
             string authorization = Assert.Single(request.Headers.GetValues("Authorization"));
-            Assert.StartsWith("AWS4-HMAC-SHA256 Credential=fixture-key/20260102/ap-southeast-2/lambda/aws4_request, ", authorization);
-            Assert.Contains("SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token", authorization, StringComparison.Ordinal);
+            // Recompute SigV4 independently, including the exact API stage and resource path.
+            const string headers = "content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token";
+            const string date = "20260102T030405Z";
+            string service = gateway ? "execute-api" : "lambda";
+            var uri = request.RequestUri!;
+            string hash = Convert.ToHexStringLower(SHA256.HashData(body));
+            string canonical = $"POST\n{uri.AbsolutePath}\n\ncontent-type:application/json\nhost:{uri.Host}\n" +
+                $"x-amz-content-sha256:{hash}\nx-amz-date:{date}\nx-amz-security-token:fixture-session\n\n{headers}\n{hash}";
+            string scope = $"20260102/{Region}/{service}/aws4_request";
+            string toSign = $"AWS4-HMAC-SHA256\n{date}\n{scope}\n" +
+                Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
+            byte[] key = "AWS4fixture-secret"u8.ToArray();
+            foreach (string part in scope.Split('/'))
+                key = HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(part));
+            string signature = Convert.ToHexStringLower(HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(toSign)));
+            Assert.Equal($"AWS4-HMAC-SHA256 Credential=fixture-key/{scope}, SignedHeaders={headers}, Signature={signature}", authorization);
             return await respond(attempt, cancellationToken);
         }
     }
