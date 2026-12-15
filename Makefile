@@ -15,6 +15,8 @@ check-dotnet:
 	dotnet test --solution Knightfall.ScaleSet.Aws.slnx --configuration Release --no-build
 
 restore-cdk:
+	test "$$(node --version)" = "v$$(cat .node-version)"
+	test "$$(npm --version)" = "$$(node -p "require('./cdk/package.json').devEngines.packageManager.version")"
 	npm --prefix cdk ci --engine-strict --ignore-scripts
 
 check-cdk: restore-cdk

@@ -14,12 +14,11 @@ archive from the reviewed source as shown below.
 The [maintainer release process](releases/PUBLISHING.md) records how the
 archives, image SBOMs and provenance are generated.
 
-1. Check out the reviewed commit. Use the pinned .NET 10 SDK, Node, and npm versions, then install the locked dependencies. Keep the authored YAML, runtime JSON, image archive, and CDK assembly together in the deployment record. Store GitHub credentials and collector headers in the approved Secrets Manager secrets.
+1. Check out the reviewed commit. Use the pinned .NET 10 SDK and [Node 24.24.0](https://nodejs.org/en/blog/release/v24.24.0) with its bundled npm 11.21.3, then install the locked dependencies. Keep the authored YAML, runtime JSON, image archive, and CDK assembly together in the deployment record. Store GitHub credentials and collector headers in the approved Secrets Manager secrets.
 2. Copy the binding template into your operator workspace and fill in the AWS and GitHub bindings. Use a dry-run configuration for the first qualification pass. Emit the preliminary runtime and check its schema and digest. Repeat these commands with the final image digest after registry publication.
 
 ```sh
 make check
-npm --prefix cdk ci --engine-strict --ignore-scripts
 mkdir -p "$PWD/operator-staging"
 
 controller_project="$PWD/src/Knightfall.ScaleSet.Aws.Controller/Knightfall.ScaleSet.Aws.Controller.csproj"
