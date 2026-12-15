@@ -5,7 +5,7 @@
     <UseAppHost>false</UseAppHost>
     <EnableSdkContainerSupport>true</EnableSdkContainerSupport>
     <!-- Microsoft .NET 10.0.16 Noble chiseled-extra, multi-architecture digest. -->
-    <ContainerBaseImage>mcr.microsoft.com/dotnet/aspnet@sha256:ec3eec864c197dc642d95cb0c5439cf4c8b8b2d12a1de3d93438580f3dace63e</ContainerBaseImage>
+    <ContainerBaseImage>mcr.microsoft.com/dotnet/aspnet@sha256:d423e62cc92855b5bfcd0ddde7d03d11731d5e689ec82f7e93a1756302a400a8</ContainerBaseImage>
     <ContainerImageFormat>OCI</ContainerImageFormat>
     <ContainerRepository>scaleset-aws-controller</ContainerRepository>
     <ContainerUser>1654</ContainerUser>

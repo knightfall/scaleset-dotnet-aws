@@ -2,62 +2,75 @@
 
 The controller uses the Microsoft .NET 10.0.16 Ubuntu 24.04 chiseled-extra
 multi-architecture base at
-`sha256:ec3eec864c197dc642d95cb0c5439cf4c8b8b2d12a1de3d93438580f3dace63e`.
-The two architecture-specific base digests are asserted by the
-[OCI verifier](../../tests/oci/verify_controller_image.py). The release
-workflow runs a scan against each tested archive and seals the reports with
-the archives, SBOMs, and checksums. The exact build's `release.json` identifies
-the scanner, database, archive, and OCI manifest for each architecture.
-[Microsoft .NET servicing policy](https://learn.microsoft.com/en-us/dotnet/core/releases-and-support)
+`sha256:d423e62cc92855b5bfcd0ddde7d03d11731d5e689ec82f7e93a1756302a400a8`.
+The [OCI verifier](../../tests/oci/verify_controller_image.py) checks the
+architecture-specific base label, the exact sequence of base layer digests
+and the bytes of every layer. Refresh these pins together when the Microsoft
+index changes. [Microsoft .NET servicing policy](https://learn.microsoft.com/en-us/dotnet/core/releases-and-support)
 
 ## December base review
 
-**Hold promotion.** On 12 December 2026 the Microsoft
-`aspnet:10.0.16-noble-chiseled-extra` index above selected these Linux
-manifests. The OS layer and config hashes were checked against each manifest.
+The 16 December 2026 review verified SHA-256 digests for the
+refreshed Microsoft `aspnet:10.0.16-noble-chiseled-extra` index, both Linux
+child manifests, their configs and OS layers. Both platforms retain .NET and
+ASP.NET Core 10.0.16 and the non-root UID 1654.
 
 | Platform | Microsoft base manifest SHA-256 |
 | --- | --- |
-| amd64 | `3ea727166ddb02e6cb6ea56cbe8045eff56038c88e9cc4ad265f50e734b7db54` |
-| arm64 | `125ec70982d1ea15812fc0f3939dc7277482091d1e9b041519e2b00fc2fa62ff` |
+| amd64 | `a3d371612b0bae49b72f9d625332a439fc739366ac56a0a7702fc09591a13ac2` |
+| arm64 | `6e4f3b2dabb8bc0fac9a009e183690b400fe236d0b344335e7d17a0608cea363` |
 
-Both configurations specify .NET and ASP.NET Core 10.0.16. The previous
-[10.0.15 scans](https://github.com/knightfall/scaleset-dotnet-aws/actions/runs/48964545882)
-reported eight High runtime matches per architecture with fixes in 10.0.16.
-[Microsoft servicing update](https://devblogs.microsoft.com/dotnet/dotnet-and-dotnet-framework-december-2026-servicing-updates/)
+The [10.0.15 scans](https://github.com/knightfall/scaleset-dotnet-aws/actions/runs/48964545882)
+reported eight High runtime matches per platform. The
+[previous 10.0.16 build](https://github.com/knightfall/scaleset-dotnet-aws/actions/runs/48981404141)
+still had one High match on `libc6` 2.39-0ubuntu8.12. The refreshed base
+contains the [Noble fix for CVE-2026-136270](https://ubuntu.com/security/notices/USN-9730-1)
+and the [GCC update for CVE-2026-102010](https://ubuntu.com/security/CVE-2026-102010).
+The [OpenSSL update](https://ubuntu.com/security/notices/USN-9466-1) remains installed.
 
-Both new OS layers contain `openssl` and `libssl3t64` at
-`3.0.13-0ubuntu3.18`, the Noble update in
-[USN-9466-1](https://ubuntu.com/security/notices/USN-9466-1).
-Both still contain `libc6` at `2.39-0ubuntu8.12`. Ubuntu lists
-`2.39-0ubuntu8.13` as the Noble fix for
-[CVE-2026-136270](https://ubuntu.com/security/CVE-2026-136270).
-Keep the High threshold. Refresh the index and both verifier pins together
-when a corrected base is available, then rebuild and review both native
-archives, installed versions, SPDX inventories and fresh Grype matches.
-Record the final run, attempt, attested manifest digest and previous qualified
-deployment digest before promotion. Do not roll back to a known vulnerable
-base as a routine recovery step.
+### Local archive comparison
 
-### Local comparison on 12 December
+Grype 0.122.1 scanned copies of both the previous and refreshed SDK 10.0.405
+builds with database v6.1.10 built at `2026-12-15T06:25:18Z`. Syft 1.57.2
+produced the refreshed SPDX inventories. The reports matched their respective
+OCI archives and the original hashes were unchanged. The two platforms
+agreed on packages, versions, severities and fixes for all matches.
 
-Local SDK 10.0.405 packaging and OCI assembly checks passed for both platforms.
-Syft 1.57.2 and Grype 0.122.1 ran on copies on Linux x64. Database v6.1.10
-was built at `2026-12-12T06:22:59Z`. The archive hashes were unchanged.
-Each scan **failed** the High threshold with the same package, version,
-advisory, severity and fix set. These are development builds before commit.
-Native smoke tests, attestation and promotion require fresh evidence.
+| Per architecture | Critical | High | Medium | Low | Negligible | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Previous 10.0.16 | 0 | 1 | 40 | 0 | 1 | 42 |
+| Refreshed 10.0.16 | 0 | 0 | 31 | 0 | 1 | 32 |
 
-| Installed packages | Per-image findings and disposition |
+All ten package/advisory matches with listed fixes disappeared. Six were
+on `libc6` and four were on GCC packages. There were no new or suppressed
+matches. The High threshold is unchanged.
+
+### Remaining matches in the refreshed base
+
+Release maintainers own the following dispositions as of 16 December 2026.
+Grype lists no available fix for these matches. The controller source and
+archive checks below do not establish reachability through every native
+dependency. Recheck each item before promotion and when vendor status,
+image contents or application use change.
+
+| Installed package | Per-image matches and exposure |
 | --- | --- |
-| `libc6` 2.39-0ubuntu8.12 | One High and five Medium have a fix in 8.13. Hold for the [Noble update](https://ubuntu.com/security/notices/USN-9730-1) even though the High concerns secure-execution programs and the controller runs as UID 1654. Four Medium have no listed fix. Recheck locale and character conversion exposure, including native dependencies. One Negligible (CVE-2016-20013) has no planned fix. |
-| `gcc-14`, `gcc-14-base`, `libgcc-s1`, `libstdc++6` 14.2.0-4ubuntu2~24.04.1 | Six Medium per package, no fix listed. Track vendor evaluation of the C++ library paths. The managed entry point alone does not exclude transitive native use. |
-| `libssl3t64`, `openssl` 3.0.13-0ubuntu3.18 | Three Medium per package, no fix listed. Reassess [AES-SIV](https://ubuntu.com/security/CVE-2026-120666), [encoding](https://ubuntu.com/security/CVE-2026-121481) and [DTLS](https://ubuntu.com/security/CVE-2026-95690) prerequisites on each rebuild. Controller HTTPS and AES-GCM do not establish reachability of those specific paths. |
-| `libicu74` 74.2-1ubuntu3.3 | One Medium, no fix listed. Retain for review because globalization is present in the extra variant. |
+| `libc6` 2.39-0ubuntu8.13 | Four Medium. Ubuntu deferred [CP949 conversion](https://ubuntu.com/security/CVE-2026-121757) and [regular expression handling](https://ubuntu.com/security/CVE-2026-145112). [Catalog lookup via LANG](https://ubuntu.com/security/CVE-2026-146837) and [CP1255 conversion](https://ubuntu.com/security/CVE-2026-146838) await evaluation. Neither archive contains external gconv modules or sets `LANG`. The controller has no direct calls to these native interfaces. Keep locale settings under deployment control. |
+| `libc6` 2.39-0ubuntu8.13 | One Negligible. Ubuntu has no planned fix for [CVE-2016-20013](https://ubuntu.com/security/CVE-2016-20013). The controller exposes no password hashing endpoint and the archives contain no separate libcrypt library. |
+| `gcc-14`, `gcc-14-base`, `libgcc-s1`, `libstdc++6` 14.2.0-4ubuntu2~24.04.2 | Five Medium per package. Ubuntu lists GCC 14 as vulnerable in [parallel search](https://ubuntu.com/security/CVE-2026-114690), [boolean vectors](https://ubuntu.com/security/CVE-2026-114691), [bitset input](https://ubuntu.com/security/CVE-2026-115455), [numeric parsing](https://ubuntu.com/security/CVE-2026-115456) and [file output](https://ubuntu.com/security/CVE-2026-125709). Both images ship libstdc++. Track native consumers even though the controller has no direct C++ calls. |
+| `libssl3t64`, `openssl` 3.0.13-0ubuntu3.18 | Three Medium per package. Ubuntu is working on [AES-SIV](https://ubuntu.com/security/CVE-2026-120666) and has deferred [encoding](https://ubuntu.com/security/CVE-2026-121481) and [DTLS](https://ubuntu.com/security/CVE-2026-95690). The controller uses HTTPS and AES-GCM. The source review found no direct `EVP_EncodeBlock`, AES-SIV or DTLS use. |
+| `libicu74` 74.2-1ubuntu3.3 | One Medium. Ubuntu deferred the [X11 compound text converter fix](https://ubuntu.com/security/CVE-2026-137326). ICU is present for globalization. The controller does not request the affected converter directly. |
 
-In total each archive has 0 Critical, 1 High, 40 Medium, 0 Low and 1
-Negligible match. No severity exception has been applied. Recheck the full
-reports on a patched base before deciding on residual risks.
+Four of the above also have a correlated NVD High rating in each report.
+These are CVE-2026-146837, CVE-2026-146838, CVE-2016-20013 and CVE-2026-137326.
+The gate uses the primary Ubuntu package matches. Retain the correlated
+ratings for independent review.
+
+Local comparisons do not authorize promotion. Require fresh native smoke
+tests, verified reports and a sealed, attested main build. Record the
+commit, run, attempt, independently verified `release.json` digest and
+previous qualified deployment digest in the [qualification record](../qualification-record.md).
+Use reviewed image digests for recovery and exclude known vulnerable bases.
 
 ## November baseline comparison
 
