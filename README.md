@@ -103,6 +103,12 @@ Linux with glibc 2.17+ or musl 1.2+. Each run installs hash-verified wheels in a
 temporary virtual environment. CI runs on Ubuntu x64. Select an interpreter
 with `make check MINISTACK_PYTHON=python3.11`.
 
+The default lifecycle run keeps the two large recovery test classes in a
+separate xUnit collection so their history queries cannot stall unrelated
+requests on the shared emulator. Other collections still run in parallel.
+To diagnose contention, use
+`make check-lifecycle MINISTACK_TEST_OPTIONS='--max-threads 1 --parallel none'`.
+
 The standalone `make check-integration` target also exercises the YAML emitter.
 Run `make restore-cdk` first to install its pinned dependencies. The
 [released SDK baseline](docs/dependency-baseline.md) records package versions

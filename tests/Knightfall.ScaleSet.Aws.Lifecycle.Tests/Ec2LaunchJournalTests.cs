@@ -375,12 +375,15 @@ public sealed class Ec2LaunchJournalTests
         Assert.Empty(pending.Launches);
     }
 
-    [Fact]
-    public async Task AChangedAllocationAfterConfirmedBeginReleasesOnlyTheOriginalNeverSentAttempt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AChangedAllocationAfterConfirmedBeginReleasesOnlyTheOriginalNeverSentAttempt(bool expireCleanup)
     {
         var cancellation = TestContext.Current.CancellationToken;
         using var table = await MiniStackTable.CreateAsync(cancellation);
-        var fixture = await CreateFixtureAsync(table, cancellation);
+        var clock = new CleanupClock();
+        var fixture = await CreateFixtureAsync(table, cancellation, clock);
         var allocation = Guid.NewGuid();
         var first = Launch(fixture, allocation, 0, 'a', Guid.NewGuid());
         await PlanAsync(fixture, first, cancellation);
@@ -400,6 +403,7 @@ public sealed class Ec2LaunchJournalTests
         }
 
         var existing = Executor(fixture, allocation);
+        MiniStackWire.PausedRequest? cleanup = null;
         try
         {
             await postBegin.Captured.WaitAsync(TimeSpan.FromSeconds(10), cancellation);
@@ -407,10 +411,36 @@ public sealed class Ec2LaunchJournalTests
             Assert.Equal(EffectState.Executing, executing.Entry.State);
             Assert.Equal(LifecycleWriteOutcome.Committed,
                 await fixture.Store.BindExecutorAsync(fixture.Lease.Fence, existing, cancellation));
+            if (expireCleanup)
+            {
+                cleanup = table.Wire.PauseNextRead(opKey);
+            }
         }
         finally
         {
             postBegin.Resume();
+        }
+
+        if (cleanup is not null)
+        {
+            try
+            {
+                await cleanup.Captured.WaitAsync(TimeSpan.FromSeconds(10), cancellation);
+                clock.ExpireCleanup();
+            }
+            finally
+            {
+                cleanup.Resume();
+            }
+            Assert.Equal(EffectDispatchStatus.AwaitingEvidence, await dispatch);
+            Assert.Empty(provider.Sends);
+            var unresolved = await ReadAsync(fixture, first, cancellation);
+            Assert.Equal(EffectState.Executing, unresolved.Entry.State);
+            Assert.Null(unresolved.Entry.Resolution);
+            var held = Assert.IsType<PendingEc2LaunchPage>(await fixture.Store.ReadPendingEc2LaunchesAsync(
+                fixture.Profile, fixture.Lease.Fence, null, cancellation));
+            Assert.Equal(first.IntentId, Assert.Single(held.Launches).IntentId);
+            return;
         }
 
         Assert.Equal(EffectDispatchStatus.Settled, await dispatch);
@@ -487,9 +517,9 @@ public sealed class Ec2LaunchJournalTests
         Assert.Equal(EffectState.Planned, (await ReadAsync(fixture, envelope, cancellation)).Entry.State);
     }
 
-    private static async Task<Fixture> CreateFixtureAsync(MiniStackTable table, CancellationToken cancellationToken)
+    private static async Task<Fixture> CreateFixtureAsync(MiniStackTable table, CancellationToken cancellationToken, FixtureClock? clock = null)
     {
-        var clock = new FixtureClock();
+        clock ??= new FixtureClock();
         var store = new DynamoDbLifecycleStore(table.Client, table.Name, clock);
         string path = Path.Combine(AppContext.BaseDirectory, "ec2-only-pinned.json");
         var document = JsonNode.Parse(await File.ReadAllTextAsync(path, cancellationToken))!;
@@ -565,10 +595,58 @@ public sealed class Ec2LaunchJournalTests
     private sealed record Fixture(DynamoDbLifecycleStore Store, DynamoDbEffectJournal Journal, DynamoDbEffectDispatcher Dispatcher,
         ControllerLease Lease, LifecycleProfile Profile, Ec2ProvisionerConfiguration Provisioner, RuntimeConfiguration Configuration, FixtureClock Clock);
 
-    private sealed class FixtureClock : TimeProvider
+    private class FixtureClock : TimeProvider
     {
         public DateTimeOffset Now { get; set; } = MiniStackTable.Now;
         public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class CleanupClock : FixtureClock
+    {
+        private Action? _expireCleanup;
+
+        public override long GetTimestamp() => Now.UtcTicks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            if (dueTime != Reserve)
+            {
+                return base.CreateTimer(callback, state, dueTime, period);
+            }
+            Assert.Equal(Timeout.InfiniteTimeSpan, period);
+            var timer = new CleanupTimer(() => callback(state));
+            _expireCleanup = timer.Fire;
+            return timer;
+        }
+
+        internal void ExpireCleanup()
+        {
+            Now += Reserve;
+            var expire = Interlocked.Exchange(ref _expireCleanup, null) ?? throw new InvalidOperationException("No cleanup timer.");
+            expire();
+        }
+
+        private sealed class CleanupTimer(Action expire) : ITimer
+        {
+            private Action? _expire = expire;
+
+            internal void Fire()
+            {
+                var callback = Interlocked.Exchange(ref _expire, null) ?? throw new InvalidOperationException("Timer already disposed.");
+                callback();
+            }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+
+            public void Dispose() => Interlocked.Exchange(ref _expire, null);
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
     }
 
     private sealed class StoppedOwner(string expectedTask) : IControllerTaskFenceObserver

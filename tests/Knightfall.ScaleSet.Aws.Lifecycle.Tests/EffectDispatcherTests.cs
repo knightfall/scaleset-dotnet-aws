@@ -8,6 +8,7 @@ using Xunit;
 
 namespace Knightfall.ScaleSet.Aws.Lifecycle.Tests;
 
+[Collection(nameof(LargeHistorySuite))]
 public sealed class EffectDispatcherTests
 {
     private const string Cluster = "arn:aws:ecs:ap-southeast-2:111122223333:cluster/engineering-shell";

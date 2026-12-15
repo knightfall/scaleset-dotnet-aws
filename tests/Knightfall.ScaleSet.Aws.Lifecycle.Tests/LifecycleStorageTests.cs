@@ -7,6 +7,11 @@ using Xunit;
 
 namespace Knightfall.ScaleSet.Aws.Lifecycle.Tests;
 
+/// <summary>Isolates large history queries on MiniStack's synchronous DynamoDB handler from other tests' barriers.</summary>
+[CollectionDefinition(nameof(LargeHistorySuite), DisableParallelization = true)]
+public sealed class LargeHistorySuite;
+
+[Collection(nameof(LargeHistorySuite))]
 public sealed class LifecycleStorageTests
 {
     [Fact]

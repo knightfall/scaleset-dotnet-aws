@@ -70,7 +70,8 @@ public sealed class ControllerProfileSessionTests
         var firstFault = new TaskCompletionSource<GitHubListenerLaneStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstHeld = new TaskCompletionSource<GitHubListenerLaneStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
         int firstPolls = 0;
-        int firstCheckpointReadsAtFault = 0;
+        int deniedReads = 0;
+        var checkpointRetried = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         bool deniesCheckpoint = failure is "AccessDeniedException" or "RotationRejected" or "PermanentRejection" or "ReplacedOwner";
         bool ambiguousAck = failure == "UnexpectedAcknowledgementFailure";
 
@@ -133,8 +134,13 @@ public sealed class ControllerProfileSessionTests
                             }
                             if (deniesCheckpoint)
                             {
-                                Volatile.Write(ref firstCheckpointReadsAtFault, CheckpointReads());
-                                table.Wire.DenyGetItem(checkpointKey);
+                                table.Wire.DenyGetItem(checkpointKey, () =>
+                                {
+                                    if (Interlocked.Increment(ref deniedReads) == 2)
+                                    {
+                                        checkpointRetried.TrySetResult();
+                                    }
+                                });
                                 if (failure == "RotationRejected")
                                 {
                                     clock.Now = clock.Now.AddSeconds(61);
@@ -234,12 +240,7 @@ public sealed class ControllerProfileSessionTests
 
         if (deniesCheckpoint)
         {
-            using var retryBudget = new CancellationTokenSource(PollObservationBudget);
-            using var wait = CancellationTokenSource.CreateLinkedTokenSource(retryBudget.Token, token);
-            while (CheckpointReads() <= Volatile.Read(ref firstCheckpointReadsAtFault) + 1)
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(20), wait.Token);
-            }
+            await checkpointRetried.Task.WaitAsync(PollObservationBudget, token);
             Assert.False(first.IsListenerAvailable);
             Assert.Equal("listener_storage_rejected", first.ListenerFailure);
             Assert.Equal(2, Volatile.Read(ref firstPolls));
@@ -317,9 +318,6 @@ public sealed class ControllerProfileSessionTests
         Assert.Equal(2, deletes.Length);
         Assert.Contains(SessionPath(firstProfile) + $"/{GitHubWire.SessionId:D}", deletes);
         Assert.Contains(SessionPath(secondProfile) + $"/{SecondSession:D}", deletes);
-
-        int CheckpointReads() => table.Wire.Requests.Count(call => call.Operation == "GetItem" &&
-            call.Request.GetProperty("Key").GetProperty("SK").GetProperty("S").GetString() == checkpointKey.SortKey);
 
         async Task ObservePollAsync(Task observation, string profile, ControllerProfileSession session)
         {
