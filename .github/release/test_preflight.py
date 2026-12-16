@@ -26,7 +26,7 @@ class PreflightTests(unittest.TestCase):
                         GITHUB_REPOSITORY=self.repo, GITHUB_REF="refs/heads/main", GITHUB_SHA=self.commit,
                         GITHUB_OUTPUT=str(self.output), RELEASE_TAG="v0.1.0-alpha.1",
                         CANDIDATE_RUN_ID="12345", CANDIDATE_ATTEMPT="2", CANDIDATE_MANIFEST_SHA256="a" * 64,
-                        GH_TOKEN="workflow-token", TEST_MAIN_COMMIT=self.commit, RELEASE_PUBLISHER_APP_ID="67890")
+                        GH_TOKEN="workflow-token", TEST_MAIN_COMMIT=self.commit)
         self.write_program("gh", """
 import json
 import os
@@ -73,7 +73,7 @@ if "TEST_TAG_COMMIT" in os.environ:
         ])
         immutable = self.rules(12, "tag", "refs/tags/v*", [], [{"type": "update"}, {"type": "deletion"}])
         creation = self.rules(13, "tag", "refs/tags/v*", [
-            {"actor_id": 67890, "actor_type": "Integration", "bypass_mode": "always"},
+            {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"},
         ], [{"type": "creation"}])
         self.api = {
             "immutable-releases": {"enabled": True},
@@ -221,7 +221,7 @@ if "TEST_TAG_COMMIT" in os.environ:
                 rule["prevent_self_review"] = value
             result = self.run_gate(script="production", RELEASE_SETTINGS_READ_TOKEN="settings-token")
             self.assertNotEqual(0, result.returncode)
-            self.assertIn("self-review prevented", result.stderr)
+            self.assertIn("required reviewers", result.stderr)
 
     def test_production_rejects_effective_rules_and_bypass_drift(self):
         for path, mutate in (
@@ -236,7 +236,8 @@ if "TEST_TAG_COMMIT" in os.environ:
             ("rulesets/12", lambda rule: rule.update(rules=[{"type": "update"}])),
             ("rulesets/12", lambda rule: rule.update(bypass_actors=self.api["rulesets/13"]["bypass_actors"])),
             ("rulesets/13", lambda rule: rule["bypass_actors"][0].update(actor_id=4)),
-            ("rulesets/13", lambda rule: rule["bypass_actors"][0].update(actor_id=5, actor_type="RepositoryRole")),
+            ("rulesets/13", lambda rule: rule["bypass_actors"][0].update(actor_type="Integration")),
+            ("rulesets/13", lambda rule: rule["bypass_actors"][0].update(bypass_mode="pull_request")),
             ("rulesets/13", lambda rule: rule["bypass_actors"].append(
                 {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"})),
             ("rulesets/13", lambda rule: rule.pop("bypass_actors")),
@@ -249,13 +250,50 @@ if "TEST_TAG_COMMIT" in os.environ:
                 self.assertIn("explicit bypass evidence", result.stderr)
                 self.assertNotIn("settings-token", result.stderr)
 
-    def test_requires_dedicated_numeric_publisher(self):
-        for app in ("", "0", "01", "15368", "123.4", "1e5", "false", "1" * 20):
-            with self.subTest(app=app):
-                result = self.run_gate(script="production", RELEASE_PUBLISHER_APP_ID=app,
-                                       RELEASE_SETTINGS_READ_TOKEN="settings-token")
+    def owner_release(self):
+        self.env.update(RELEASE_TAG="v0.1.0-rc.1", RELEASE_SETTINGS_READ_TOKEN="settings-token")
+        self.api["repository"].update(id=1468705707, owner={"type": "User", "id": 1456008})
+        rules = self.api["rulesets/11"]["rules"]
+        rules[2]["parameters"].update(required_approving_review_count=0, require_last_push_approval=False)
+        rules[3]["parameters"]["required_status_checks"].append({"context": "CodeQL", "integration_id": 57789})
+        self.api["environments/production"]["protection_rules"][0].update(
+            prevent_self_review=False, reviewers=[{"type": "User", "reviewer": {"id": 1456008}}])
+
+    def test_owner_review_is_only_for_the_exact_repository_and_rc(self):
+        self.owner_release()
+        for args in ((), ("--settings-only",)):
+            result = self.run_gate(script="production", args=args)
+            self.assertEqual(0, result.returncode, result.stderr)
+            for tag in ("", "v0.1.0-rc.10", "v0.1.0-rc.2", "v0.1.0"):
+                with self.subTest(tag=tag, args=args):
+                    result = self.run_gate(script="production", args=args, RELEASE_TAG=tag)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn("explicit bypass evidence", result.stderr)
+
+    def test_owner_review_rejects_drift_in_identity_reviewers_and_required_checks(self):
+        self.owner_release()
+        for path, mutate in (
+            ("repository", lambda repo: repo.update(id=100)),
+            ("repository", lambda repo: repo["owner"].update(id=42)),
+            ("repository", lambda repo: repo["owner"].update(type="Organization")),
+            ("rulesets/11", lambda r: r["rules"][2]["parameters"].pop("require_last_push_approval")),
+            ("rulesets/11", lambda r: r["rules"][2]["parameters"].update(dismiss_stale_reviews_on_push=False)),
+            ("rulesets/11", lambda r: r["rules"][3]["parameters"]["required_status_checks"].pop()),
+            ("rulesets/11", lambda r: r["rules"][3]["parameters"]["required_status_checks"][1].update(integration_id=1)),
+            ("rulesets/11", lambda r: r["rules"][3]["parameters"]["required_status_checks"].pop(0)),
+            ("rulesets/13", lambda r: r["bypass_actors"].clear()),
+            ("environments/production", lambda p: p.update(can_admins_bypass=True)),
+            ("environments/production", lambda p: p["protection_rules"][0]["reviewers"][0].update(type="Team")),
+            ("environments/production", lambda p: p["protection_rules"][0]["reviewers"][0]["reviewer"].update(id=42)),
+            ("environments/production", lambda p: p["protection_rules"][0]["reviewers"].append({"id": 42})),
+            ("environments/production", lambda p: p["protection_rules"].clear()),
+        ):
+            with self.subTest(endpoint=path, mutate=mutate):
+                api = copy.deepcopy(self.api)
+                mutate(api[path])
+                result = self.run_gate(api, script="production")
                 self.assertNotEqual(0, result.returncode)
-                self.assertIn("dedicated", result.stderr)
+                self.assertNotIn("settings-token", result.stderr)
 
     def test_pre_tag_settings_only_uses_the_same_bypass_predicate(self):
         api = copy.deepcopy(self.api)

@@ -1,6 +1,7 @@
 """Publish a new immutable release from the already verified production bundle."""
 
 from contextlib import closing
+from datetime import datetime, timezone
 from http.client import HTTPSConnection
 import json
 import os
@@ -8,7 +9,7 @@ from pathlib import Path
 import re
 import sys
 
-from candidate import CHECKSUMS, MANIFEST, checksum_text, payload_names, sha256
+from candidate import CHECKSUMS, MANIFEST, MAX_PROMOTION_AGE, checksum_text, payload_names, sha256, timestamp
 
 
 REPOSITORY = "knightfall/scaleset-dotnet-aws"
@@ -25,10 +26,21 @@ def identifier(value):
     return value
 
 
+def check_pat_expiry(header, now):
+    require(isinstance(header, str))
+    expires = timestamp(header.replace(" UTC", "+00:00"))
+    require(now < expires <= now + MAX_PROMOTION_AGE)
+
+
 def github(path, method="GET", *, data=None, asset=None):
     # Fixed hosts only. Never follow a redirect or use a URL from a response.
-    token = "ACTIONS_READ_TOKEN" if path.startswith((f"{REPO}/environments/", f"{REPO}/actions/")) else "PUBLISHER_TOKEN"
-    headers = {"Authorization": f"Bearer {os.environ[token]}", "User-Agent": "scaleset-release",
+    if path == "/user" or path.startswith(f"{REPO}/releases"):
+        token = os.environ["RELEASE_PUBLISHER_PAT"]
+        require(re.fullmatch(r"github_pat_[A-Za-z0-9_]+", token))
+    else:
+        require(method == "GET" and asset is None)
+        token = os.environ["ACTIONS_READ_TOKEN"]
+    headers = {"Authorization": f"Bearer {token}", "User-Agent": "scaleset-release",
                "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2026-03-10"}
     host = "uploads.github.com" if asset else "api.github.com"
     with closing(HTTPSConnection(host, timeout=120)) as client:
@@ -41,6 +53,8 @@ def github(path, method="GET", *, data=None, asset=None):
             client.request(method, path, json.dumps(data) if data else None, headers)
         response = client.getresponse()
         require(response.status == (201 if method == "POST" else 200))
+        if path == "/user":
+            check_pat_expiry(response.getheader("GitHub-Authentication-Token-Expiration"), datetime.now(timezone.utc))
         return json.load(response)
 
 
@@ -56,26 +70,33 @@ def pages(api, path):
 
 
 def check_writers(api, env):
-    scope = api("/installation/repositories")
-    require(identifier(scope["total_count"]) == len(scope["repositories"]) == 1
-            and scope["repositories"][0]["full_name"] == REPOSITORY)
     # Approval history is scoped to a run, not to a rerun attempt.
     require(env["GITHUB_RUN_ATTEMPT"] == "1")
     dispatcher = identifier(int(env["GITHUB_ACTOR_ID"]))
+    publisher = api("/user")
+    require(publisher["type"] == "User" and identifier(publisher["id"]) == dispatcher)
+    repository = api(REPO)
+    owner = repository["owner"]
+    require(repository["full_name"] == REPOSITORY and owner["type"] == "User"
+            and identifier(owner["id"]) == dispatcher)
     production = api(f"{REPO}/environments/production")
-    reviewers, = [r["reviewers"] for r in production["protection_rules"] if r["type"] == "required_reviewers"]
+    require(production["can_admins_bypass"] is False)
+    rule, = [r for r in production["protection_rules"] if r["type"] == "required_reviewers"]
+    reviewers = rule["reviewers"]
     approval, = api(f"{REPO}/actions/runs/{identifier(int(env['GITHUB_RUN_ID']))}/approvals")
     target, = approval["environments"]
     approver = identifier(approval["user"]["id"])
-    require(approval["state"] == "approved" and approver != dispatcher
+    require(approval["state"] == "approved"
             and target["name"] == "production" and identifier(target["id"]) == identifier(production["id"])
             and any(r["type"] == "User" and identifier(r["reviewer"]["id"]) == approver for r in reviewers))
+    if env["RELEASE_TAG"] == "v0.1.0-rc.1":
+        # The one owner-reviewed RC still needs an actual production approval.
+        require(identifier(repository["id"]) == 1468705707 and dispatcher == approver == 1456008
+                and rule["prevent_self_review"] is False and len(reviewers) == 1)
+    else:
+        require(rule["prevent_self_review"] is True and approver != dispatcher)
 
-    # Only the dispatching custodian and this run's independent approver
-    # may hold human write access. Include team and inherited permissions.
-    owner = api(REPO)["owner"]
-    require(owner["type"] == "Organization"
-            or (owner["type"] == "User" and identifier(owner["id"]) == dispatcher))
+    # During the owner-reviewed RC the dispatcher must be the only writer.
     custodian = False
     for user in pages(api, "collaborators?affiliation=all"):
         identity = identifier(user["id"])
@@ -124,9 +145,9 @@ def verified_files(directory, env):
 
 
 def publish(api, directory, env):
-    tag, commit, slug = env["RELEASE_TAG"], env["GITHUB_SHA"], env["PUBLISHER_SLUG"]
+    tag, commit = env["RELEASE_TAG"], env["GITHUB_SHA"]
     require(env["GITHUB_REPOSITORY"] == REPOSITORY and env["GITHUB_REF"] == "refs/heads/main")
-    require(slug and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", tag))
+    require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", tag))
     files = verified_files(directory, env)
     check_target(api, env)
     prerelease = "-" in tag
@@ -142,7 +163,8 @@ def publish(api, directory, env):
 
     def verify(release, draft):
         require(identifier(release["id"]) == draft_id and release["draft"] is draft
-                and release["author"]["login"] == f"{slug}[bot]" and release["tag_name"] == tag
+                and release["author"]["type"] == "User" and identifier(release["author"]["id"]) == int(env["GITHUB_ACTOR_ID"])
+                and release["tag_name"] == tag
                 and release["target_commitish"] == commit and release["prerelease"] is prerelease)
         assets = release["assets"]
         require(len(assets) == len(uploaded))

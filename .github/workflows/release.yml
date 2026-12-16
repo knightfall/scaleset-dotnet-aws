@@ -50,7 +50,7 @@ jobs:
           persist-credentials: false
       - name: Require production-only release credentials
         env:
-          OUTSIDE_PRODUCTION: ${{ secrets.RELEASE_SETTINGS_READ_TOKEN != '' || secrets.RELEASE_PUBLISHER_PRIVATE_KEY != '' }}
+          OUTSIDE_PRODUCTION: ${{ secrets.RELEASE_SETTINGS_READ_TOKEN != '' || secrets.RELEASE_PUBLISHER_PAT != '' }}
         run: |
           if [[ "$OUTSIDE_PRODUCTION" != false ]]; then
             printf '%s\n' '::error::Configure release credentials only in the production environment.'
@@ -77,6 +77,9 @@ jobs:
           {
             printf '### Verified controller release candidate\n\n'
             printf -- "- Tag \`%s\` at commit \`%s\`\n" "$RELEASE_TAG" "$GITHUB_SHA"
+            if [[ "$RELEASE_TAG" == v0.1.0-rc.1 ]]; then
+              printf '%s\n' '- Owner approval for this RC only. The dispatcher must manually approve production.'
+            fi
             printf -- "- Candidate run \`%s\`, attempt \`%s\`, artifact \`%s\`\n" \
               "$CANDIDATE_RUN_ID" "$CANDIDATE_ATTEMPT" "$ARTIFACT_ID"
             printf -- "- Manifest SHA-256 \`%s\`\n" "$CANDIDATE_MANIFEST_SHA256"
@@ -116,21 +119,11 @@ jobs:
       - name: Verify current production protections
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_PUBLISHER_APP_ID: ${{ vars.RELEASE_PUBLISHER_APP_ID }}
           RELEASE_SETTINGS_READ_TOKEN: ${{ secrets.RELEASE_SETTINGS_READ_TOKEN }}
         run: bash .github/release/production.sh
-      - name: Issue the publisher token for this repository only
-        id: publisher
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          # Use the numeric App ID checked against the creation bypass.
-          app-id: ${{ vars.RELEASE_PUBLISHER_APP_ID }}
-          private-key: ${{ secrets.RELEASE_PUBLISHER_PRIVATE_KEY }}
-          permission-contents: write
-      - name: Verify writers and publish the exact assets under a new tag
+      - name: Verify the temporary owner PAT and publish the approved assets
         env:
           ACTIONS_READ_TOKEN: ${{ github.token }}
-          PUBLISHER_TOKEN: ${{ steps.publisher.outputs.token }}
-          PUBLISHER_SLUG: ${{ steps.publisher.outputs.app-slug }}
+          RELEASE_PUBLISHER_PAT: ${{ secrets.RELEASE_PUBLISHER_PAT }}
           ARTIFACT_ID: ${{ needs.inspect.outputs.artifact_id }}
         run: python3 .github/release/publisher.py "$RUNNER_TEMP/candidate"
