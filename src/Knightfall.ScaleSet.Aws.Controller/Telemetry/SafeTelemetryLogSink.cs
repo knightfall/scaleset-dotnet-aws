@@ -16,24 +16,27 @@ internal sealed class SafeTelemetryLogSink(TelemetryPrivacy privacy, TelemetryEx
     internal const int PendingLogs = 2_048;
     internal const int LogBatchSize = 128;
     private static readonly MessageTemplate OperationTemplate = new MessageTemplateParser().Parse(TelemetryNames.EventTemplate);
+    private static readonly MessageTemplate DecisionTemplate = new MessageTemplateParser().Parse(TelemetryNames.DecisionTemplate);
     private static readonly MessageTemplate OtherTemplate = new MessageTemplateParser().Parse("Controller diagnostic event");
-    private readonly ConsoleTelemetryQueue _console = new(console ??
-        LoggerSinkConfiguration.CreateSink(configuration =>
-            configuration.Console(new JsonFormatter(renderMessage: true, formatProvider: CultureInfo.InvariantCulture))), deadline);
+    private readonly ConsoleTelemetryQueue? _console = console is null ? null : new(console, deadline);
     private ILogEventSink? _remote;
     private int _pending;
     private int _stopped;
+
+    internal static ILogEventSink CreateConsole() =>
+        LoggerSinkConfiguration.CreateSink(configuration =>
+            configuration.Console(new JsonFormatter(renderMessage: false, formatProvider: CultureInfo.InvariantCulture)));
 
     internal void SetRemote(ILogEventSink remote) => _remote = remote;
 
     internal void Release(int records) => Interlocked.Add(ref _pending, -records);
 
-    internal Task<bool> ConsoleCompletion => _console.Completion;
+    internal Task<bool> ConsoleCompletion => _console?.Completion ?? Task.FromResult(true);
 
     internal void Stop()
     {
         Volatile.Write(ref _stopped, 1);
-        _console.Stop();
+        _console?.Stop();
     }
 
     public void Emit(LogEvent logEvent)
@@ -44,7 +47,7 @@ internal sealed class SafeTelemetryLogSink(TelemetryPrivacy privacy, TelemetryEx
             return;
         }
         var safeEvent = Sanitize(logEvent, category);
-        if (!_console.TryWrite(safeEvent))
+        if (_console?.TryWrite(safeEvent) == false)
         {
             state.ReportConsoleDrop();
         }
@@ -72,17 +75,21 @@ internal sealed class SafeTelemetryLogSink(TelemetryPrivacy privacy, TelemetryEx
         var properties = new List<LogEventProperty>(6) { Property("SourceContext", SafeCategory(category)) };
         string? operation = TelemetryPrivacy.Scalar(log, "operation");
         string? outcome = TelemetryPrivacy.Scalar(log, "outcome");
+        string? provider = TelemetryPrivacy.Scalar(log, "provider");
+        string? profile = privacy.Profile(TelemetryPrivacy.Scalar(log, "profile"), provider);
+        string? reason = TelemetryPrivacy.Scalar(log, "reason");
+        bool decision = log.MessageTemplate.Text == TelemetryNames.DecisionTemplate && profile is not null && reason is not null;
         // The rotator's direct ILogger consumers retain the existing template. The controller projects it
         // onto the same bounded schema as every other exported operation event.
         bool credentialRejection = category == typeof(GitHubCredentialRotator).FullName && operation == "credential-rotate" &&
             outcome == "rejected" && log.MessageTemplate.Text == TelemetryNames.CredentialRejectionTemplate;
-        bool known = (log.MessageTemplate.Text == TelemetryNames.EventTemplate || credentialRejection) && operation is not null && outcome is not null &&
+        bool known = (log.MessageTemplate.Text == TelemetryNames.EventTemplate || credentialRejection || decision) && operation is not null && outcome is not null &&
             TelemetryNames.Operations.Contains(operation) && TelemetryNames.Outcomes.Contains(outcome);
         if (known)
         {
             properties.Add(Property("operation", operation!));
             properties.Add(Property("outcome", outcome!));
-            if (TelemetryPrivacy.Scalar(log, "reason") is { } reason)
+            if (reason is not null)
             {
                 properties.Add(Property("reason", TelemetryNames.Reasons.Contains(reason) ? reason : "other"));
                 if (category == typeof(CapturedEcsControllerTaskFenceObserver).FullName && operation == "reconcile" && outcome == "success" &&
@@ -95,13 +102,18 @@ internal sealed class SafeTelemetryLogSink(TelemetryPrivacy privacy, TelemetryEx
             }
         }
 
-        string? provider = TelemetryPrivacy.Scalar(log, "provider");
-        if (privacy.Profile(TelemetryPrivacy.Scalar(log, "profile"), provider) is { } profile)
+        if (profile is not null)
         {
             properties.Add(Property("profile", profile));
             properties.Add(Property("provider", provider!));
         }
-        return new LogEvent(log.Timestamp.ToUniversalTime(), log.Level, null, known ? OperationTemplate : OtherTemplate, properties,
+        var template = (known, decision) switch
+        {
+            (true, true) => DecisionTemplate,
+            (true, false) => OperationTemplate,
+            _ => OtherTemplate,
+        };
+        return new LogEvent(log.Timestamp.ToUniversalTime(), log.Level, null, template, properties,
             log.TraceId.GetValueOrDefault(), log.SpanId.GetValueOrDefault());
     }
 

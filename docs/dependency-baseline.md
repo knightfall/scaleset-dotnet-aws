@@ -1,7 +1,7 @@
 # Released scaleset.NET dependency baseline
 
 The AWS controller consumes the released upstream SDK baseline below. The
-package identity was verified on 28 November 2026. See the
+package identity was verified on 16 December 2026. See the
 [target qualification record](emulator-boundaries.md) for deployment evidence.
 
 ## Release identity
@@ -10,24 +10,24 @@ package identity was verified on 28 November 2026. See the
 | --- | --- |
 | Target framework | `.NET 10` (`net10.0`) |
 | NuGet packages | `Knightfall.ScaleSet.Client` and `Knightfall.ScaleSet.Listener` |
-| Package version | Exact `0.1.0-alpha.2` for both packages |
-| Release tag | [`v0.1.0-alpha.2`](https://github.com/knightfall/scaleset.NET/releases/tag/v0.1.0-alpha.2) |
-| Release source commit | [`8618c23ac706ca781c561307fd2910fc63b8c95f`](https://github.com/knightfall/scaleset.NET/commit/8618c23ac706ca781c561307fd2910fc63b8c95f) |
-| Release manifest | [`release.json`](https://github.com/knightfall/scaleset.NET/releases/download/v0.1.0-alpha.2/release.json) |
-| Manifest SHA-256 | `8a8de79d4b3341cb0fe75a73c35d4473c5d3f3627ec73238b569000cdac821d8` |
+| Package version | Exact `0.1.0-rc.1` for both packages |
+| Release tag | [`v0.1.0-rc.1`](https://github.com/knightfall/scaleset.NET/releases/tag/v0.1.0-rc.1) |
+| Release source commit | [`c96c59a77844aad2ff90332992ada61a69420516`](https://github.com/knightfall/scaleset.NET/commit/c96c59a77844aad2ff90332992ada61a69420516) |
+| Release manifest | [`release.json`](https://github.com/knightfall/scaleset.NET/releases/download/v0.1.0-rc.1/release.json) |
+| Manifest SHA-256 | `d8e707cd377bd15dc0431abd43735391e3954af44bd8ebf00f5f2fea379f0ee0` |
 
 The manifest records these SHA-256 digests for the original GitHub release
 archives:
 
 | Archive | SHA-256 |
 | --- | --- |
-| `Knightfall.ScaleSet.Client.0.1.0-alpha.2.nupkg` | `0c915279c056c5872af9187fae9adfd1048f33a8af5cbc44973dac05367dc1bc` |
-| `Knightfall.ScaleSet.Listener.0.1.0-alpha.2.nupkg` | `ca8b4f14c3d366f1b2a1de71102b6ea15fd644323ce993b11b089bf6aedb96e5` |
+| `Knightfall.ScaleSet.Client.0.1.0-rc.1.nupkg` | `c878cc6620f28666270d4153f53b237810c110b3d155a132bcd3829e57f0342c` |
+| `Knightfall.ScaleSet.Listener.0.1.0-rc.1.nupkg` | `a70b775ecbd05950da78e36fd3151d5eaaabb9988d4ca5972280d04fac6c33f5` |
 
 The controller consumes the published packages from NuGet.org with exact central versions,
 committed NuGet lock files, and locked CI restore. T02 verifies consumption in
 an isolated package cache and records the resolved package identities. Follow the upstream
-[artifact verification procedure](https://github.com/knightfall/scaleset.NET/blob/v0.1.0-alpha.2/docs/releases/PUBLISHING.md#verify-release-artifacts)
+[artifact verification procedure](https://github.com/knightfall/scaleset.NET/blob/v0.1.0-rc.1/docs/releases/PUBLISHING.md#verify-release-artifacts)
 for provenance, SBOM, and registry signatures. NuGet.org adds a repository
 signature, so its archive bytes need not match the original release archive
 hashes above. A package upgrade requires an explicit baseline change and rerun
@@ -44,7 +44,7 @@ The SDK packages declare `Microsoft.Extensions.Logging.Abstractions` `10.0.15`
 as their minimum. The standalone Listener consumer resolves that version. The
 AWS controller retains its direct `11.0.0` pin. The controller consumes Client
 and Listener independently of `Knightfall.ScaleSet.Hosting` and
-`Knightfall.ScaleSet.Providers.Docker`. [SDK central dependency versions](https://github.com/knightfall/scaleset.NET/blob/v0.1.0-alpha.2/Directory.Packages.props)
+`Knightfall.ScaleSet.Providers.Docker`. [SDK central dependency versions](https://github.com/knightfall/scaleset.NET/blob/v0.1.0-rc.1/Directory.Packages.props)
 
 ## Listener integration contract
 
@@ -64,8 +64,8 @@ real delivery uses four logical checkpoint writes. `Received` resumes handling;
 `Processed` resumes acknowledgement; uncertain `Acknowledging` returns
 `RecoveryRequired`. DynamoDB storage and the business-effect ledger still own
 distributed fencing and deduplication. See the
-[released Listener contract](https://github.com/knightfall/scaleset.NET/blob/v0.1.0-alpha.2/docs/product/LISTENER-EXTENSIBILITY.md)
-and [package consumer example](https://github.com/knightfall/scaleset.NET/tree/v0.1.0-alpha.2/examples/checkpointed-listener).
+[released Listener contract](https://github.com/knightfall/scaleset.NET/blob/v0.1.0-rc.1/docs/product/LISTENER-EXTENSIBILITY.md)
+and [package consumer example](https://github.com/knightfall/scaleset.NET/tree/v0.1.0-rc.1/examples/checkpointed-listener).
 
 The lifecycle suite loads a [checkpoint captured with alpha.1](../tests/Knightfall.ScaleSet.Aws.Lifecycle.Tests/Fixtures/alpha1-listener-checkpoint.json).
 The checkpoint store validates the existing acknowledgement hash. The pump
@@ -101,13 +101,19 @@ remain outside this baseline and must be rejected during configuration validatio
 ### Published package identity
 
 An isolated restore from NuGet.org resolved Client and Listener
-`0.1.0-alpha.2`. Both registry archives passed `dotnet nuget verify --all`
+`0.1.0-rc.1`. Both registry archives passed `dotnet nuget verify --all`
 with the NuGet.org repository signature. Each archive had the same 10 release
 entries as its GitHub counterpart and one additional signature entry. The
 SHA-512 digests of the original archives matched the NuGet content hashes in
-both test project lock files. The original archives also matched the manifest's
+all eight affected lock files. The original archives also matched the manifest's
 SHA-256 digests and passed both SLSA provenance and SPDX SBOM verification
 against `publish.yaml` at the release source commit.
+
+The [RC release notes](https://github.com/knightfall/scaleset.NET/blob/v0.1.0-rc.1/docs/releases/0.1.0-rc.1.md)
+describe changes to queue decoding and response buffering. A strict .NET
+ApiCompat comparison of the Client and Listener assemblies against alpha.2
+found no breaking changes. The checkpoint format and session recovery policy
+remain unchanged.
 
 The contract suite builds a separate [Listener consumer fixture](../tests/Knightfall.ScaleSet.Aws.ListenerConsumer/).
 Its dependency graph contains the pinned Client and Listener packages, their
@@ -127,7 +133,9 @@ package interfaces.
 - The create and update requests serialize default label types as `System`.
   Lookup responses can explicitly return a missing scale set or runner.
 - Use the sanitized exception diagnostics when recording GitHub errors.
-  `ScaleSetApiException.Response` retains raw response data. Preserve status
+  When a successful response fails to decode, the SDK omits `BodyPreview`
+  for bodies over 64 KiB. `ScaleSetApiException.Response` still retains
+  sensitive raw response data. Preserve status
   and rate-limit metadata in controller error records and exclude the raw
   response, credential material, and session queue URLs from telemetry.
 - An administrative `DeleteMessageSessionAsync` sends a single DELETE for

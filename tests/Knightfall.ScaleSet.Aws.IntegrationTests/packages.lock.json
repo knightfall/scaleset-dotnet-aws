@@ -361,8 +361,8 @@
           "Knightfall.ScaleSet.Aws.Core": "[1.0.0, )",
           "Knightfall.ScaleSet.Aws.DynamoDb": "[1.0.0, )",
           "Knightfall.ScaleSet.Aws.Handoff": "[1.0.0, )",
-          "Knightfall.ScaleSet.Client": "[0.1.0-alpha.2, 0.1.0-alpha.2]",
-          "Knightfall.ScaleSet.Listener": "[0.1.0-alpha.2, 0.1.0-alpha.2]",
+          "Knightfall.ScaleSet.Client": "[0.1.0-rc.1, 0.1.0-rc.1]",
+          "Knightfall.ScaleSet.Listener": "[0.1.0-rc.1, 0.1.0-rc.1]",
           "Microsoft.Extensions.Logging.Abstractions": "[11.0.0, 11.0.0]"
         }
       },
@@ -504,17 +504,17 @@
       },
       "Knightfall.ScaleSet.Client": {
         "type": "CentralTransitive",
-        "requested": "[0.1.0-alpha.2, 0.1.0-alpha.2]",
-        "resolved": "0.1.0-alpha.2",
-        "contentHash": "T84fbEG2crAD1UAdme4usDXgmSqRVRfSeaN5/sVRmgZuwl1BzN1cupwfHLYfp6ZbSxNjWYo53DGwvWLZ+qb/Yg=="
+        "requested": "[0.1.0-rc.1, 0.1.0-rc.1]",
+        "resolved": "0.1.0-rc.1",
+        "contentHash": "bzjT6DuhHthxrknMhgeKGLJjkUV/gOaT9gkYQf8PVombpBdoZOL5vG2FcZjY/KyNAZvgDpgwsxMJxfqGyTdyQg=="
       },
       "Knightfall.ScaleSet.Listener": {
         "type": "CentralTransitive",
-        "requested": "[0.1.0-alpha.2, 0.1.0-alpha.2]",
-        "resolved": "0.1.0-alpha.2",
-        "contentHash": "BtAHOaebb9x/So0NJZn9DJkd07aDFeuHCJgy3np5EaGAj1EcRiOz8YEL1ll1H+yu66hi//nP0JhLwl1NQjsm0A==",
+        "requested": "[0.1.0-rc.1, 0.1.0-rc.1]",
+        "resolved": "0.1.0-rc.1",
+        "contentHash": "cr7mPL+PxQNum8XpJUMsjVOu/vLB1Oipw/xEItasi/BvJd2YCLEY0y0vtEQ6vEsw8MQg5BXl7NUoVdAuFz+CWA==",
         "dependencies": {
-          "Knightfall.ScaleSet.Client": "0.1.0-alpha.2"
+          "Knightfall.ScaleSet.Client": "0.1.0-rc.1"
         }
       },
       "Microsoft.Extensions.Hosting": {

@@ -11,12 +11,12 @@ using Microsoft.Extensions.Logging;
 
 namespace Knightfall.ScaleSet.Aws.Controller.Runtime;
 
-internal sealed partial class ControllerProfileReconciler(
+internal sealed class ControllerProfileReconciler(
     RuntimeConfiguration configuration, RunnerProfile profile, LifecycleProfile key, long generation,
     IRunnerBackend backend, ControllerProfileSession session, ControllerLeaseOwnership ownership,
     DynamoDbLifecycleStore store, DynamoDbEffectDispatcher effects, ControllerJitCoordinator jit,
     GitHubJitHandoff handoff, ProfileRetirementCoordinator retirement, ProfileTelemetry telemetry,
-    TimeProvider clock, EffectDispatcherTiming timing, ILogger<ControllerProfileReconciler> logger)
+    TimeProvider clock, EffectDispatcherTiming timing, ControllerRuntimeLog log)
 {
     private EffectCandidateCursor? _effectsCursor;
     private string? _handoffCursor;
@@ -28,21 +28,18 @@ internal sealed partial class ControllerProfileReconciler(
 
     internal ControllerProfileSession Session { get; } = session;
 
-    internal async Task<bool> ReconcileAsync(CancellationToken cancellationToken)
+    internal async Task<(bool Ready, string Reason)> ReconcileAsync(CancellationToken cancellationToken)
     {
         using var scope = TelemetryProfileScope.Enter(TelemetryIdentity);
-        using var diagnostics = ReconciliationDiagnostics.Start(TelemetryIdentity, dryRun: false);
         if (ownership.ReadAuthority() is not { } authority || await store.ReadCatalogProfileAsync(Key, cancellationToken).ConfigureAwait(false) is not
                 { } catalog || catalog.AppliedGeneration != generation)
         {
-            diagnostics?.Complete("deferred", "ownership_unavailable");
-            return false;
+            return (false, "ownership_unavailable");
         }
         if (catalog.State == CatalogProfileState.Tombstoned)
         {
             telemetry.Retire(authority.Lease.Fence, Key.ProfileId);
-            diagnostics?.Complete("success", "profile_retired");
-            return true;
+            return (true, "profile_retired");
         }
 
         var progress = await effects.ReconcilePassAsync(authority.Lease, authority.Clock, Key, _effectsCursor,
@@ -50,16 +47,14 @@ internal sealed partial class ControllerProfileReconciler(
         _effectsCursor = progress.Continuation;
         if (progress.Outcome is LifecycleWriteOutcome.LeaseRejected or LifecycleWriteOutcome.RebuildRequired or LifecycleWriteOutcome.Indeterminate)
         {
-            diagnostics?.Complete("deferred", "effects_unavailable");
-            return false;
+            return (false, "effects_unavailable");
         }
 
         var cloud = await backend.ReadAsync(authority.Lease, cancellationToken).ConfigureAwait(false);
         var observed = await ObserveResourcesAsync(authority.Lease.Fence, cloud, cancellationToken).ConfigureAwait(false);
         if (ownership.ReadAuthority() is not { } current)
         {
-            diagnostics?.Complete("deferred", "ownership_unavailable");
-            return false;
+            return (false, "ownership_unavailable");
         }
         var snapshot = await store.ReadExecutorInventoryAsync(Key, cancellationToken).ConfigureAwait(false);
         bool complete = cloud.IsComplete && observed.Complete && (snapshot.IsConsistent || snapshot.Revision is null) &&
@@ -72,8 +67,7 @@ internal sealed partial class ControllerProfileReconciler(
             .ConfigureAwait(false);
         if (published != LifecycleWriteOutcome.Committed)
         {
-            diagnostics?.Complete("deferred", "inventory_unconfirmed");
-            return false;
+            return (false, "inventory_unconfirmed");
         }
         if (complete)
         {
@@ -87,26 +81,29 @@ internal sealed partial class ControllerProfileReconciler(
         }
         var demand = await store.ReadCurrentSessionDemandAsync(Key, current.Lease.Fence, cancellationToken).ConfigureAwait(false);
         var plan = CapacityPlanner.Plan(profile, demand is null ? null : new DemandSample(demand.ObservedAt, demand.TotalAssignedJobs), sample, clock);
+        var (outcome, reason) = CapacityPlanner.TelemetryOutcome(profile, plan);
+        log.WriteDecision("capacity_plan", outcome, reason, TelemetryIdentity);
         var effectIndex = await store.ReadEffectIndexAsync(Key, cancellationToken).ConfigureAwait(false);
         bool exactIndex = effectIndex is { State: EffectIndexState.Ready } && effectIndex.OwnerEpoch == current.Lease.Epoch &&
             effectIndex.WriterProtocol == current.Lease.WriterProtocol;
-        bool ready = IsReady(catalog.State, binding, plan, exactIndex, complete, Session.IsListenerAvailable);
+        var listenerFailure = Session.ListenerFailure;
+        var cooldown = Session.ReadCredentialCooldown();
+        var readiness = AssessReadiness(catalog.State, binding is not null, plan, exactIndex, complete, listenerFailure, cooldown is not null);
         var now = clock.GetUtcNow();
         telemetry.SetOwnership(current.Lease, current.Clock, timing.WriteReserve);
-        telemetry.SetListenerCooldown(current.Lease.Fence, Key.ProfileId, Session.ReadCredentialCooldown());
+        telemetry.SetListenerCooldown(current.Lease.Fence, Key.ProfileId, cooldown);
         var oldestCleanup = complete ? ReadOldestEligibleCleanup(snapshot, now) : null;
         telemetry.Observe(current.Lease.Fence, Key.ProfileId, new ProfileTelemetryObservation(plan, now,
             now + timing.ObservationFreshness, demand?.ObservedAt, sample.ObservedAt, cloud.DriftCount,
-            exactIndex ? effectIndex!.UnfinishedCount : null, oldestCleanup, ready));
+            exactIndex ? effectIndex!.UnfinishedCount : null, oldestCleanup, readiness.Ready));
 
         var connection = binding is null ? null : await Session.GetConnectionAsync(cancellationToken).ConfigureAwait(false);
         await AdvanceExecutorsAsync(catalog, current, observed.Exact, connection, complete, cancellationToken).ConfigureAwait(false);
         if (ownership.ReadAuthority() is not { } latest)
         {
-            diagnostics?.Complete("deferred", "ownership_unavailable");
-            return false;
+            return (false, "ownership_unavailable");
         }
-        bool launchable = ready && catalog.State == CatalogProfileState.Active && progress.Outcome == LifecycleWriteOutcome.Committed;
+        bool launchable = readiness.Ready && catalog.State == CatalogProfileState.Active && progress.Outcome == LifecycleWriteOutcome.Committed;
         await backend.ReconcileLaunchesAsync(latest, catalog, launchable, launchable && plan.ProposedStarts > 0,
             ownership.OwnershipLost, cancellationToken).ConfigureAwait(false);
 
@@ -120,11 +117,10 @@ internal sealed partial class ControllerProfileReconciler(
             if (result.Status == ProfileRetirementStatus.Retired)
             {
                 telemetry.Retire(retiring.Lease.Fence, Key.ProfileId);
-                ready = true;
+                return (true, "profile_retired");
             }
         }
-        diagnostics?.Complete(ready ? "success" : "deferred", ready ? "profile_current" : "profile_evidence_unavailable");
-        return ready;
+        return readiness;
     }
 
     private DateTimeOffset? ReadOldestEligibleCleanup(ExecutorInventorySnapshot snapshot, DateTimeOffset now)
@@ -256,32 +252,27 @@ internal sealed partial class ControllerProfileReconciler(
         bool stopped = observed.Exact.Values.Any(static resource => resource.IsStoppedEc2);
         if (stopped && !_reportedStoppedEc2)
         {
-            try
-            {
-                using var logScope = logger.BeginScope(new KeyValuePair<string, object?>[]
-                {
-                    new("profile", profile.Id),
-                    new("provider", "ec2"),
-                    new("reason", "external_reclamation_required"),
-                });
-                LogRecoveryHold(logger, "reconcile", "held");
-            }
-            catch (Exception error) when (error is AggregateException or IOException or InvalidOperationException)
-            {
-                // A logging failure must not change reconciliation.
-            }
+            log.Write(LogLevel.Warning, "reconcile", "held", "external_reclamation_required", TelemetryIdentity);
         }
         _reportedStoppedEc2 = stopped;
     }
 
-    [LoggerMessage(EventId = 902, Level = LogLevel.Warning, Message = TelemetryNames.EventTemplate)]
-    private static partial void LogRecoveryHold(ILogger logger, string operation, string outcome);
-
-    private static bool IsReady(CatalogProfileState state, GitHubScaleSetBinding? binding, CapacityPlan plan,
-        bool exactIndex, bool complete, bool listenerAvailable) =>
-        complete && exactIndex && (state == CatalogProfileState.ClosureHeld || (binding is not null && listenerAvailable &&
-            (state == CatalogProfileState.Draining || (plan.DemandStatus == ObservationStatus.Fresh &&
-                plan.InventoryStatus == ObservationStatus.Fresh && plan.BackendLaunchHeadroom.HasValue))));
+    internal static (bool Ready, string Reason) AssessReadiness(CatalogProfileState state, bool hasBinding, CapacityPlan plan,
+        bool exactIndex, bool complete, string? listenerFailure, bool coolingDown) =>
+        state switch
+        {
+            _ when !complete => (false, "inventory_incomplete"),
+            _ when !exactIndex => (false, "effects_unavailable"),
+            CatalogProfileState.ClosureHeld => (true, "profile_current"),
+            _ when listenerFailure is not null => (false, listenerFailure),
+            _ when coolingDown => (false, "cooldown"),
+            _ when !hasBinding => (false, "binding_unavailable"),
+            CatalogProfileState.Draining => (true, "profile_current"),
+            _ when plan.DemandStatus != ObservationStatus.Fresh => (false, "demand_unavailable"),
+            _ when plan.InventoryStatus != ObservationStatus.Fresh => (false, "inventory_unavailable"),
+            _ when !plan.BackendLaunchHeadroom.HasValue => (false, "headroom_unavailable"),
+            _ => (true, "profile_current"),
+        };
 
     private sealed record ObservedResources(Dictionary<string, RunnerBackendResource> Exact, int Unowned, bool Complete);
 }

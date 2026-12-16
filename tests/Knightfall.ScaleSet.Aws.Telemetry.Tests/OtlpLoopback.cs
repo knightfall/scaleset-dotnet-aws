@@ -22,6 +22,9 @@ internal enum ReceiverReply
 
 internal sealed record OtlpCapture(string Path, string RawTarget, string MediaType, string Protocol, string Authorization, byte[] Body)
 {
+    /// <summary>Keep authorization and payloads out of xUnit collection failure messages.</summary>
+    public override string ToString() => $"OTLP request ({Body.Length} bytes)";
+
     internal byte[] Payload()
     {
         if (!MediaType.StartsWith("application/grpc", StringComparison.Ordinal))

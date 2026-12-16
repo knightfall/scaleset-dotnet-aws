@@ -9,6 +9,8 @@ dotnet run --project src/Knightfall.ScaleSet.Aws.Controller -- \
 
 An advisory one-shot reconciliation works with either local or version-pinned S3 input. It uses the read-only graph even when the input document specifies active mode.
 
+To verify telemetry without cloud credentials, follow the [local OTLP example](operator-telemetry.md#verify-all-three-signals-locally). Both `run` and `reconcile` read the controller process's `OTEL_*` settings. One-shot reconciliation keeps stdout available for the JSON report and sends its decision logs to the configured receiver.
+
 ```sh
 dotnet run --project src/Knightfall.ScaleSet.Aws.Controller -- \
   reconcile --config /tmp/runner-runtime.json --dry-run --once

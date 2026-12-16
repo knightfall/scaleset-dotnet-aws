@@ -175,7 +175,7 @@ public sealed class RunCommandTests
     {
         var configuration = RuntimeConfigurationLoader.Load(ConfigurationFixtures.Runtime(ConfigurationFixtures.Mixed));
         var endpoint = new Uri("http://127.0.0.1:4566");
-        var options = new RunOptions("runtime.json", null, null, new string('f', 64), 1, null, null,
+        var options = new RunOptions("runtime.json", null, null, new string('f', 64), 1, null,
             "http://127.0.0.1:4566/111122223333/ec2", "http://127.0.0.1:4566/111122223333/ecs");
 
         Assert.Equal(options.Ec2Queue, options.BindQueues(configuration, endpoint).Ec2);

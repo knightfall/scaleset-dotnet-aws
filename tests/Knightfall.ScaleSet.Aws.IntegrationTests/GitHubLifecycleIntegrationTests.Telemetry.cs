@@ -68,7 +68,9 @@ public sealed partial class GitHubLifecycleIntegrationTests
         await using var receiver = await OtlpLoopback.StartAsync(grpc: false, respond: null, token);
         var settings = TelemetrySettings.Load(readEnvironment: name => name switch
         {
-            "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT" => receiver.Url + "/v1/metrics",
+            "OTEL_EXPORTER_OTLP_ENDPOINT" => receiver.Url,
+            "OTEL_TRACES_EXPORTER" => "none",
+            "OTEL_LOGS_EXPORTER" => "none",
             "OTEL_EXPORTER_OTLP_PROTOCOL" => "http/protobuf",
             _ => null,
         });

@@ -49,7 +49,9 @@ public sealed class ProfileTelemetry : IDisposable
         Gauge("capacity.idle", "{runner}", static (profile, now) => profile.Sample?.Inventory(now)?.Idle);
         Gauge("capacity.starting", "{runner}", static (profile, now) => profile.Sample?.Inventory(now)?.Starting);
         Gauge("capacity.unknown", "{runner}", static (profile, now) => profile.Sample?.Inventory(now)?.Unknown);
-        Gauge("capacity.deficit", "{runner}", static (profile, now) => profile.Sample?.Deficit(now));
+        Gauge("capacity.target", "{runner}", static (profile, now) => profile.Sample?.CurrentPlan(now)?.TargetCount);
+        Gauge("capacity.deficit", "{runner}", static (profile, now) => profile.Sample?.CurrentPlan(now)?.DeficitCount);
+        Gauge("capacity.available_launch_slots", "{runner}", static (profile, now) => profile.Sample?.Inventory(now)?.AvailableLaunchSlots);
         Gauge("capacity.drift", "{runner}", static (profile, now) => profile.Sample?.Inventory(now)?.Drift);
         Gauge("capacity.orphan_candidates", "{runner}", static (profile, now) => profile.Sample?.Inventory(now)?.Orphans);
         Gauge("capacity.configured_max", "{runner}", static (profile, _) => profile.Limits.MaxRunners);
@@ -127,9 +129,9 @@ public sealed class ProfileTelemetry : IDisposable
             ? observation.DemandObservedAt : null;
         var inventory = inventoryAt is { } observed ? new InventoryCounts(observed,
             plan.BusySlots, plan.EligibleServing - plan.BusySlots, plan.CrediblePending, plan.UncertainSlots, observation.DriftCount,
-            plan.OrphanCandidates.IsDefault ? null : plan.OrphanCandidates.Length) : null;
+            plan.OrphanCandidates.IsDefault ? null : plan.OrphanCandidates.Length, plan.AvailableLaunchSlots) : null;
         var sample = new Sample(observation.ReconciledAt, observation.ValidUntil, demandAt, plan.TotalAssignedJobs, inventory,
-            plan.Deficit, observation.UnfinishedEffects, observation.OldestCleanupAt, observation.IsReady);
+            plan.Target, plan.Deficit, observation.UnfinishedEffects, observation.OldestCleanupAt, observation.IsReady);
 
         ImmutableInterlocked.Update(ref _cache, static (cache, update) =>
         {
@@ -147,6 +149,21 @@ public sealed class ProfileTelemetry : IDisposable
                 LastCompleteInventoryAt = previous is null || latest > previous ? latest : previous,
             }) };
         }, (Fence: fence, Id: profileId, Sample: sample, Now: now));
+    }
+
+    /// <summary>A failed pass revokes readiness without refreshing the age of the last observation.</summary>
+    public void MarkNotReady(DeploymentLeaseFence fence, string profileId)
+    {
+        ImmutableInterlocked.Update(ref _cache, static (cache, update) =>
+        {
+            if (!cache.Owns(update.Fence, update.Now) || !cache.Profiles.TryGetValue(update.Id, out var profile) ||
+                profile.Sample is not { IsReady: true } sample)
+            {
+                return cache;
+            }
+            var unavailable = profile with { Sample = sample with { IsReady = false } };
+            return cache with { Profiles = cache.Profiles.SetItem(update.Id, unavailable) };
+        }, (Fence: fence, Id: profileId, Now: _clock.GetUtcNow()));
     }
 
     public void SetListenerCooldown(DeploymentLeaseFence fence, string profileId, DateTimeOffset? until)
@@ -216,10 +233,10 @@ public sealed class ProfileTelemetry : IDisposable
         DateTimeOffset? LastCompleteInventoryAt, DateTimeOffset? CooldownUntil);
 
     private sealed record InventoryCounts(DateTimeOffset ObservedAt, int? Active, int? Idle, int? Starting, int? Unknown,
-        int? Drift, int? Orphans);
+        int? Drift, int? Orphans, int? AvailableLaunchSlots);
 
     private sealed record Sample(DateTimeOffset ReconciledAt, DateTimeOffset ValidUntil, DateTimeOffset? DemandAt,
-        int? AssignedCount, InventoryCounts? InventoryCounts, int? DeficitCount, long? UnfinishedEffects, DateTimeOffset? OldestCleanupAt,
+        int? AssignedCount, InventoryCounts? InventoryCounts, int? TargetCount, int? DeficitCount, long? UnfinishedEffects, DateTimeOffset? OldestCleanupAt,
         bool IsReady)
     {
         internal Sample? Current(DateTimeOffset now) => now < ValidUntil ? this : null;
@@ -229,9 +246,9 @@ public sealed class ProfileTelemetry : IDisposable
         internal InventoryCounts? Inventory(DateTimeOffset now) => Current(now) is not null && Fresh(InventoryCounts?.ObservedAt, now)
             ? InventoryCounts : null;
 
-        internal int? Deficit(DateTimeOffset now) => Fresh(DemandAt, now) && Inventory(now) is not null ? DeficitCount : null;
+        internal Sample? CurrentPlan(DateTimeOffset now) => Fresh(DemandAt, now) && Inventory(now) is not null ? this : null;
 
-        internal bool IsReadyAt(DateTimeOffset now) => IsReady && Fresh(DemandAt, now) && Inventory(now) is not null;
+        internal bool IsReadyAt(DateTimeOffset now) => IsReady && CurrentPlan(now) is not null;
 
         private static bool Fresh(DateTimeOffset? timestamp, DateTimeOffset now) => timestamp is { } at &&
             CapacityPlanner.GetObservationStatus(at, now) == ObservationStatus.Fresh;

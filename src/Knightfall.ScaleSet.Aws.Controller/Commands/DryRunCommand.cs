@@ -7,6 +7,7 @@ using Knightfall.ScaleSet.Aws.Controller.Telemetry;
 using Knightfall.ScaleSet.Aws.Core.Configuration;
 using Knightfall.ScaleSet.Aws.Core.DryRun;
 using Knightfall.ScaleSet.Aws.Core.Planning;
+using Knightfall.ScaleSet.Aws.Core.Telemetry;
 
 namespace Knightfall.ScaleSet.Aws.Controller.Commands;
 
@@ -62,10 +63,11 @@ public static class DryRunCommand
                 : RuntimeArtifact.FromS3(options.S3Uri!, options.VersionId!, options.ExpectedSha256!,
                     readEnvironment("SCALESET_RUNTIME_BUCKET_OWNER"));
             var (configuration, telemetry) = await RuntimeInput.LoadAsync(
-                artifact, null, createS3Client, readEnvironment, cancellationToken);
-            await using var pipeline = TelemetryPipeline.Start(telemetry, stderr);
+                artifact, createS3Client, readEnvironment, cancellationToken);
+            await using var pipeline = TelemetryPipeline.StartForReport(telemetry, stderr);
+            var log = pipeline.CreateRuntimeLog(timeProvider ?? TimeProvider.System);
             var report = await CreateReportAsync(configuration, artifact, createS3Client, inspectInventory,
-                timeProvider, cancellationToken);
+                timeProvider, log, cancellationToken);
             string output = JsonSerializer.Serialize(report, ReportJson) + "\n";
             await stdout.WriteAsync(output.AsMemory(), cancellationToken);
             return 0;
@@ -92,16 +94,43 @@ public static class DryRunCommand
     internal static async Task<DryRunReport> CreateReportAsync(
         RuntimeConfiguration configuration, RuntimeArtifact artifact, Func<string?, IAmazonS3> createS3Client,
         Func<RuntimeConfiguration, CancellationToken, Task<IReadOnlyDictionary<string, InventorySample>?>>? inspectInventory,
-        TimeProvider? timeProvider, CancellationToken cancellationToken)
+        TimeProvider? timeProvider, ControllerRuntimeLog log, CancellationToken cancellationToken)
     {
-        var evidence = await ReadEvidenceAsync(configuration, artifact.LocalPath, createS3Client, cancellationToken);
-        IReadOnlyDictionary<string, InventorySample>? inventory = null;
-        if (inspectInventory is not null && configuration.DryRun.InspectAws &&
-            configuration.DryRun.Demand is NoDryRunDemandConfiguration)
+        using var activity = ControllerRuntimeLog.StartAttempt("dry_run");
+        try
         {
-            inventory = await inspectInventory(configuration, cancellationToken);
+            var evidence = await ReadEvidenceAsync(configuration, artifact.LocalPath, createS3Client, cancellationToken);
+            IReadOnlyDictionary<string, InventorySample>? inventory = null;
+            if (inspectInventory is not null && configuration.DryRun.InspectAws &&
+                configuration.DryRun.Demand is NoDryRunDemandConfiguration)
+            {
+                inventory = await inspectInventory(configuration, cancellationToken);
+            }
+            var report = DryRunEngine.CreateReport(configuration, evidence, timeProvider, inventory);
+            // Replay can have many frames. Log only the final decision for each configured profile.
+            foreach (var (profile, result) in configuration.Profiles.Zip(report.Profiles))
+            {
+                var (outcome, reason) = CapacityPlanner.TelemetryOutcome(profile, result.Capacity);
+                log.WriteDecision("dry_run", outcome, reason, TelemetryProfile.From(profile));
+            }
+            activity?.SetTag("outcome", "read-only");
+            return report;
         }
-        return DryRunEngine.CreateReport(configuration, evidence, timeProvider, inventory);
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            activity?.SetTag("outcome", "cancelled").SetTag("reason", "cancellation");
+            throw;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            string reason = error is DryRunEvidenceException ? "invalid_evidence" : "no_evidence";
+            activity?.SetTag("outcome", "unavailable").SetTag("reason", reason);
+            foreach (var profile in configuration.Profiles)
+            {
+                log.WriteDecision("dry_run", "unavailable", reason, TelemetryProfile.From(profile));
+            }
+            throw;
+        }
     }
 
     private static async Task<ReadOnlyMemory<byte>?> ReadEvidenceAsync(

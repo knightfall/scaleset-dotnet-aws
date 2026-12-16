@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using Knightfall.ScaleSet.Aws.GitHub;
 using ScaleSet.Client;
 using Xunit;
 
@@ -334,6 +335,32 @@ public sealed class GitHubClientContracts
             Assert.DoesNotContain(GitHubWire.QueuePath, diagnostic, StringComparison.Ordinal);
             Assert.DoesNotContain("synthetic-queue-signature", diagnostic, StringComparison.Ordinal);
         }
+    }
+
+    [Theory]
+    [InlineData(65_536, true)]
+    [InlineData(65_537, false)]
+    public async Task MalformedSuccessfulQueueResponseKeepsOnlySafeFailureMetadata(int bytes, bool expectPreview)
+    {
+        const string payload = "{\"messageType\":42,\"token\":\"" + GitHubWire.QueueToken + "\"}";
+        string body = payload.PadRight(bytes);
+        using var wire = new GitHubWire((request, _) => GitHubWire.Reply(HttpStatusCode.OK,
+            request.Uri.Host == GitHubWire.QueueHost ? body : GitHubWire.SessionJson()));
+        using var http = new HttpClient(wire);
+        using var client = GitHubWire.Connect(http, new ContractClock());
+        var token = TestContext.Current.CancellationToken;
+        var session = await client.CreateMessageSessionAsync(GitHubWire.SetId, "owner", token);
+
+        var error = await Assert.ThrowsAsync<ScaleSetApiException>(() => session.GetMessageAsync(0, 0, token));
+        Assert.Equal(expectPreview, error.BodyPreview is not null);
+        Assert.DoesNotContain(GitHubWire.QueueToken, error.BodyPreview ?? string.Empty, StringComparison.Ordinal);
+        Assert.NotNull(error.Response);
+        Assert.Equal(bytes, error.Response.Body.Length);
+        var mapped = GitHubOperationException.From(error);
+        Assert.Equal(GitHubOperationError.RequestFailed, mapped.Error);
+        Assert.Equal(200, mapped.StatusCode);
+        Assert.Null(mapped.InnerException);
+        Assert.DoesNotContain(GitHubWire.QueueToken, mapped.ToString(), StringComparison.Ordinal);
     }
 
     private static void AssertAdmin(

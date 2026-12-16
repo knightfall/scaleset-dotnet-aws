@@ -10,17 +10,31 @@ export interface ControllerTelemetrySettings {
   readonly deploymentEnvironment?: string;
   readonly metricExportIntervalMs?: number;
   readonly sampler?:
-    | { readonly type: "parentbased_always_on" }
-    | { readonly type: "parentbased_traceidratio"; readonly ratio?: number };
-  readonly exporters?: Partial<Record<ExportSignal, TelemetryExporterSettings>>;
+    | {
+        readonly type:
+          | "always_on"
+          | "always_off"
+          | "parentbased_always_on"
+          | "parentbased_always_off";
+      }
+    | {
+        readonly type: "traceidratio" | "parentbased_traceidratio";
+        readonly ratio?: number;
+      };
+  readonly exporters?: {
+    readonly common?: TelemetryExporterSettings & {
+      readonly endpoint?: string;
+    };
+    readonly traces?: TelemetryExporterSettings;
+    readonly metrics?: TelemetryExporterSettings;
+    readonly logs?: TelemetryExporterSettings;
+  };
 }
 
 type AwsScope = RunnerControllerRuntime["spec"]["aws"];
 const exportSignals = ["common", "traces", "metrics", "logs"] as const;
-type ExportSignal = (typeof exportSignals)[number];
 
 interface TelemetryExporterSettings {
-  readonly endpoint?: string;
   readonly protocol?: "grpc" | "http/protobuf";
   readonly timeoutMs?: number;
   readonly headersSecret?: TelemetryHeaderSecret;
@@ -185,12 +199,20 @@ export function resolveControllerTelemetry(
   }
   if (sampler !== undefined) {
     const { type, ratio } = object(sampler, ["type", "ratio"], "sampler");
-    if (type !== "parentbased_traceidratio" && type !== "parentbased_always_on")
+    const acceptsRatio =
+      type === "parentbased_traceidratio" || type === "traceidratio";
+    if (
+      !acceptsRatio &&
+      type !== "parentbased_always_on" &&
+      type !== "parentbased_always_off" &&
+      type !== "always_on" &&
+      type !== "always_off"
+    )
       invalid("sampler.type");
     environment.OTEL_TRACES_SAMPLER = type;
     if (ratio !== undefined) {
       if (
-        type !== "parentbased_traceidratio" ||
+        !acceptsRatio ||
         typeof ratio !== "number" ||
         !(ratio >= 0 && ratio <= 1)
       )
@@ -221,8 +243,8 @@ export function resolveControllerTelemetry(
       field,
     );
     if (url !== undefined) {
-      if (!endpoint(url)) invalid(`${field}.endpoint`);
-      environment[prefix + "ENDPOINT"] = url;
+      if (signal !== "common" || !endpoint(url)) invalid(`${field}.endpoint`);
+      environment.OTEL_EXPORTER_OTLP_ENDPOINT = url;
     }
     if (protocol !== undefined) {
       if (protocol !== "grpc" && protocol !== "http/protobuf")
@@ -264,25 +286,12 @@ export function resolveControllerTelemetry(
     }
   }
   const commonEndpoint = environment.OTEL_EXPORTER_OTLP_ENDPOINT;
-  const commonHasHeaders = headers.some(
-    (header) => header.name === "OTEL_EXPORTER_OTLP_HEADERS",
-  );
-  for (const signal of exportSignals.slice(1)) {
-    const prefix = `OTEL_EXPORTER_OTLP_${signal.toUpperCase()}_`;
-    const signalEndpoint = environment[prefix + "ENDPOINT"];
-    const effectiveEndpoint = signalEndpoint ?? commonEndpoint;
-    const hasHeaders =
-      commonHasHeaders ||
-      headers.some((header) => header.name === prefix + "HEADERS");
-    if (
-      effectiveEndpoint &&
-      hasHeaders &&
-      !credentialTransportAllowed(effectiveEndpoint)
-    ) {
-      invalid(
-        `exporters.${signalEndpoint === undefined ? "common" : signal}.endpoint`,
-      );
-    }
+  if (
+    commonEndpoint &&
+    headers.length > 0 &&
+    !credentialTransportAllowed(commonEndpoint)
+  ) {
+    invalid("exporters.common.endpoint");
   }
   return { environment, headers };
 }

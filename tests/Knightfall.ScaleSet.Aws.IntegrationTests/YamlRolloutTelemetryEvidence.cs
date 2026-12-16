@@ -45,7 +45,9 @@ internal sealed class YamlRolloutTelemetryEvidence(
             gauges.SetOwnership(owner, proof, reserve);
             var settings = TelemetrySettings.Load(runtime: configuration, readEnvironment: key => key switch
             {
-                "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT" => receiver.Url + "/v1/metrics",
+                "OTEL_EXPORTER_OTLP_ENDPOINT" => receiver.Url,
+                "OTEL_TRACES_EXPORTER" => "none",
+                "OTEL_LOGS_EXPORTER" => "none",
                 "OTEL_EXPORTER_OTLP_PROTOCOL" => "http/protobuf",
                 "OTEL_METRIC_EXPORT_INTERVAL" => "1000",
                 _ => null,

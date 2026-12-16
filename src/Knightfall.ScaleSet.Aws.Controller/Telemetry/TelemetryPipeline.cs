@@ -35,7 +35,7 @@ public sealed class TelemetryPipeline : IAsyncDisposable
     private readonly object _shutdownGate = new();
     private Task<bool>? _stopping;
 
-    private TelemetryPipeline(TelemetrySettings settings, TextWriter diagnostics, bool smoke, ILogEventSink? console = null)
+    private TelemetryPipeline(TelemetrySettings settings, TextWriter diagnostics, bool smoke, ILogEventSink? console)
     {
         var privacy = new TelemetryPrivacy(settings.Profiles);
         _exports = new TelemetryExportState(diagnostics, _clock);
@@ -73,17 +73,24 @@ public sealed class TelemetryPipeline : IAsyncDisposable
 
     public ILoggerFactory Logging { get; }
 
+    internal ControllerRuntimeLog CreateRuntimeLog(TimeProvider clock) =>
+        new(_logger.ForContext("SourceContext", TelemetryNames.Controller), clock);
+
     public static TelemetryPipeline Start(TelemetrySettings settings, TextWriter? diagnostics = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        return new TelemetryPipeline(settings, diagnostics ?? Console.Error, smoke: false);
+        return new TelemetryPipeline(settings, diagnostics ?? Console.Error, smoke: false, SafeTelemetryLogSink.CreateConsole());
     }
 
     internal static TelemetryPipeline Start(TelemetrySettings settings, TextWriter diagnostics, ILogEventSink console) =>
         new(settings, diagnostics, smoke: false, console);
 
     internal static TelemetryPipeline StartSmoke(TelemetrySettings settings, TextWriter diagnostics) =>
-        new(settings, diagnostics, smoke: true);
+        new(settings, diagnostics, smoke: true, SafeTelemetryLogSink.CreateConsole());
+
+    /// <summary>Reserves stdout for the one-shot command's machine-readable report.</summary>
+    internal static TelemetryPipeline StartForReport(TelemetrySettings settings, TextWriter diagnostics) =>
+        new(settings, diagnostics, smoke: false, console: null);
 
     internal ExportReceipt? FirstReceipt(TelemetrySignal signal) => _exports.First(signal);
 
@@ -191,7 +198,7 @@ public sealed class TelemetryPipeline : IAsyncDisposable
         {
             builder.WithTracing(tracing =>
             {
-                tracing.SetSampler(new ParentBasedSampler(smoke ? new AlwaysOnSampler() : new TraceIdRatioBasedSampler(settings.TraceRatio)))
+                tracing.SetSampler(smoke ? new AlwaysOnSampler() : CreateSampler(settings.Sampling))
                     .AddSource([.. TelemetryNames.Components, TelemetryNames.Client, TelemetryNames.Listener])
                     .AddProcessor(privacy);
                 if (!smoke)
@@ -241,6 +248,17 @@ public sealed class TelemetryPipeline : IAsyncDisposable
         return services.BuildServiceProvider();
     }
 
+    private static Sampler CreateSampler(TelemetrySettings.TraceSampling sampling)
+    {
+        Sampler sampler = sampling.Ratio switch
+        {
+            0 => new AlwaysOffSampler(),
+            1 => new AlwaysOnSampler(),
+            _ => new TraceIdRatioBasedSampler(sampling.Ratio),
+        };
+        return sampling.ParentBased ? new ParentBasedSampler(sampler) : sampler;
+    }
+
     private ILogEventSink CreateRemoteLogger(TelemetrySettings settings, TelemetryEndpoint logs) =>
         LoggerSinkConfiguration.CreateSink(configuration => configuration.OpenTelemetry(options =>
         {
@@ -249,7 +267,7 @@ public sealed class TelemetryPipeline : IAsyncDisposable
                 ? logs.Uri.GetLeftPart(UriPartial.Authority) : logs.Uri.AbsoluteUri;
             options.Protocol = logs.Protocol == TelemetryProtocol.Grpc ? OtlpProtocol.Grpc : OtlpProtocol.HttpProtobuf;
             options.ResourceAttributes = new Dictionary<string, object>(settings.ResourceAttributes, StringComparer.Ordinal);
-            options.IncludedData = IncludedData.TraceIdField | IncludedData.SpanIdField | IncludedData.SourceContextAttribute;
+            options.IncludedData = IncludedData.TemplateBody | IncludedData.TraceIdField | IncludedData.SpanIdField;
             options.OnBeginSuppressInstrumentation = SuppressInstrumentationScope.Begin;
             options.HttpMessageHandler = new OtlpResponseHandler(logs, _exports.Report, ExportMeters, _sink.Release, _transportShutdown.Token);
             options.BatchingOptions.QueueLimit = SafeTelemetryLogSink.PendingLogs;

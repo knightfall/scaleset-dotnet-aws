@@ -32,7 +32,7 @@ internal static class ActiveControllerRuntime
     internal static async Task RunAsync(ControllerRunContext context, HttpClient? githubHttpClient = null)
     {
         var clock = TimeProvider.System;
-        var log = new ControllerRuntimeLog(context.Telemetry.Logging.CreateLogger(typeof(ActiveControllerRuntime).FullName!), clock);
+        var log = context.Telemetry.CreateRuntimeLog(clock);
         var configuration = context.Configuration;
         var configured = configuration.Profiles.Where(profile => profile.State != RunnerProfileState.Disabled).ToArray();
         var emptyHealth = configured.Select(profile => new ControllerProfileHealth(profile.Id, Ready: false)).ToImmutableArray();
@@ -115,8 +115,7 @@ internal static class ActiveControllerRuntime
             var session = new ControllerProfileSession(configuration, profile, context.Generation, owner, store,
                 secrets, gitHub, registration, supervisor, rotation, cooldown, clock, context.Stopping);
             return new ControllerProfileReconciler(configuration, profile, key, context.Generation, backends[key], session,
-                owner, store, dispatcher, jit, handoff, retirement, metrics, clock, EffectTiming,
-                context.Telemetry.Logging.CreateLogger<ControllerProfileReconciler>());
+                owner, store, dispatcher, jit, handoff, retirement, metrics, clock, EffectTiming, log);
         }).ToArray();
         var queuePump = context.EventQueues is { Ec2: not null } or { Ecs: not null }
             ? new ControllerQueuePump(configuration, clients.Queue(), store, ec2Effects, fargateInspector, clock, log) : null;
@@ -298,25 +297,34 @@ internal static class ActiveControllerRuntime
             using var pass = CancellationTokenSource.CreateLinkedTokenSource(token, timeout.Token);
             using var activity = ControllerRuntimeLog.StartAttempt("reconcile");
             profile.TelemetryIdentity?.SetTags(activity);
+            using var diagnostics = ReconciliationDiagnostics.Start(profile.TelemetryIdentity, dryRun: false);
             bool ready;
+            string outcome;
+            string reason;
             try
             {
-                ready = await profile.ReconcileAsync(pass.Token).ConfigureAwait(false);
-                activity?.SetTag("outcome", ready ? "success" : "deferred");
+                (ready, reason) = await profile.ReconcileAsync(pass.Token).ConfigureAwait(false);
+                outcome = ready ? "success" : "deferred";
             }
             catch (Exception error) when (IsServiceOutage(error) || error is GitHubOperationException or GitHubSecretLoadException)
             {
                 token.ThrowIfCancellationRequested();
-                string reason = error switch
+                reason = error switch
                 {
                     GitHubOperationException or GitHubSecretLoadException => "github_unavailable",
                     OperationCanceledException or TimeoutException => "timeout",
                     _ => "unavailable",
                 };
-                activity?.SetTag("outcome", "unavailable").SetTag("reason", reason);
-                log.Write(LogLevel.Warning, "reconcile", "unavailable", reason, profile.TelemetryIdentity, throttle: true);
+                outcome = "unavailable";
                 ready = false;
             }
+            if (!ready)
+            {
+                metrics.MarkNotReady(authority.Lease.Fence, profile.Key.ProfileId);
+            }
+            activity?.SetTag("outcome", outcome).SetTag("reason", reason);
+            diagnostics?.Complete(outcome, reason);
+            log.WriteDecision("reconcile", outcome, reason, profile.TelemetryIdentity);
             health.Observe(profile.Key.ProfileId, ready);
             return true;
         }

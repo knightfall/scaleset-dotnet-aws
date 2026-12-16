@@ -67,7 +67,7 @@ Implement the [OpenTelemetry integration plan](../opentelemetry-integration.md),
   - Restrict AWS metric dimensions to the per-instrument bounded subset of `profile`, `provider`, `operation`, `outcome`, and `reason`, with environment on the resource. Maintain separate allowlists for the Client SDK's bounded `dependency`, `method`, `status_class`, and `retry_kind` tags and approved HTTP/runtime instruments. Forbid `job_id`, `request_id`, `runner_name`, `runner_id`, `instance_id`, `task_arn`, and `trace_id` as metric label keys.
   - Scrub GitHub App private keys, PATs, exchanged tokens, signed queue URLs, and plaintext JIT from all logs, span attributes, and exception events.
 - **Config validation, outage isolation, shutdown, and `telemetry-smoke`**:
-  - Validate `--otlp-endpoint` and supported `OTEL_*` settings using the plan's single precedence/resource model. No endpoint means console-only; invalid supplied configuration fails before cloud work. The receiving collector/sink is operator-supplied (do not bundle an always-on collector sidecar).
+  - Validate the single `OTEL_EXPORTER_OTLP_ENDPOINT` and supported `OTEL_*` settings before cloud work. Remote export stays off without an endpoint. The operator supplies the collector. Keep Serilog templates and structured properties without rendered messages.
   - Ensure an unreachable, slow, or rejecting OTLP receiver never stalls reconciliation loops, GitHub message acknowledgements, or DynamoDB lease renewal.
   - Bound telemetry flush and disposal to one shared `<= 5s` deadline inside the `60s` total SIGTERM shutdown budget (`T20`), with bounded queues/retries and suppression of exporter self-instrumentation.
   - Provide `telemetry-smoke` CLI command emitting correlated logs, traces, and metrics to the configured OTLP endpoint without AWS or GitHub credentials.
@@ -96,7 +96,7 @@ Wire `Knightfall.ScaleSet.Aws.Controller`, native `.NET 10` OCI image publishing
   - `config verify --file <path> [--sha256 <hex>]` — offline schema/semantic verification with zero AWS/GitHub calls.
   - `telemetry-smoke` — offline OTLP signal verification per [T19](#t19-implement-opentelemetry-tracing-metrics-and-otlp-logging) with zero AWS/GitHub calls.
   - `reconcile --dry-run --once` — local `--config` or S3 (`--config-s3-uri`, `--config-version-id`, `--sha256`) read-only dry-run report.
-  - `run` — requires verified config + digest + `--generation`, optional `--ec2-event-queue-url` / `--ecs-event-queue-url` (rejected if backend not enabled), private `--health-addr`, and optional `--otlp-endpoint`.
+  - `run` — requires verified config + digest + `--generation`, optional `--ec2-event-queue-url` / `--ecs-event-queue-url` (rejected if backend not enabled), and private `--health-addr`. Read the optional OTLP endpoint from the environment.
   - `healthcheck` — bounded loopback probe against `/healthz` for the ECS container `CMD` health check.
   - `preflight table | retire | clock` — read-only environment schema/PITR/TTL check, `T18` retirement gate verification, and trusted host clock-offset check before mutation or takeover.
 - **Native `.NET 10` OCI container (no Docker daemon)**:

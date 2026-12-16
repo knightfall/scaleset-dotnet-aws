@@ -103,8 +103,10 @@ public static class CapacityPlanner
         return plan;
     }
 
-    internal static (string Outcome, string Reason) TelemetryOutcome(RunnerProfile profile, CapacityPlan plan)
+    public static (string Outcome, string Reason) TelemetryOutcome(RunnerProfile profile, CapacityPlan plan)
     {
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(plan);
         if (profile.State != RunnerProfileState.Active)
         {
             return ("deferred", profile.State == RunnerProfileState.Draining ? "profile_draining" : "profile_disabled");
