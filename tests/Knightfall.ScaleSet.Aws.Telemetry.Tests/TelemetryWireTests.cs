@@ -47,6 +47,7 @@ public sealed partial class TelemetryWireTests
             Assert.Equal(grpc ? "HTTP/2" : "HTTP/1.1", request.Protocol);
             Assert.Equal(grpc ? "application/grpc" : "application/x-protobuf", request.MediaType);
             Assert.Equal("Bearer test-fixture", request.Authorization);
+            Assert.DoesNotContain("test-fixture", request.ToString(), StringComparison.Ordinal);
             Assert.StartsWith("/otlp-prefix/", request.Path, StringComparison.Ordinal);
             Assert.StartsWith("/otlp-prefix/caf%C3%A9/%F0%9F%93%A6/%5Bblue%5D/", request.RawTarget, StringComparison.Ordinal);
         }

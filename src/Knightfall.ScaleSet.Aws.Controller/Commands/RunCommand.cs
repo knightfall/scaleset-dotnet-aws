@@ -22,9 +22,14 @@ public static class RunCommand
         "[--ec2-event-queue-url <url>] [--ecs-event-queue-url <url>].";
     private static readonly TimeSpan ReadOnlyInterval = TimeSpan.FromSeconds(30);
 
-    public static async Task<int> RunAsync(
+    public static Task<int> RunAsync(
         string[] args, TextWriter stdout, TextWriter stderr, Func<ControllerRunContext, Task> runActive,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        RunAsync(args, stdout, stderr, runActive, Environment.GetEnvironmentVariable, cancellationToken);
+
+    internal static async Task<int> RunAsync(
+        string[] args, TextWriter stdout, TextWriter stderr, Func<ControllerRunContext, Task> runActive,
+        Func<string, string?> readEnvironment, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(stdout);
         ArgumentNullException.ThrowIfNull(stderr);
@@ -47,13 +52,13 @@ public static class RunCommand
             var artifact = options.ConfigPath is { } path
                 ? RuntimeArtifact.FromLocal(path, options.Sha256)
                 : RuntimeArtifact.FromS3(options.S3Uri!, options.VersionId!, options.Sha256,
-                    Environment.GetEnvironmentVariable("SCALESET_RUNTIME_BUCKET_OWNER"));
-            string? configuredEndpoint = Environment.GetEnvironmentVariable("AWS_ENDPOINT_URL");
+                    readEnvironment("SCALESET_RUNTIME_BUCKET_OWNER"));
+            string? configuredEndpoint = readEnvironment("AWS_ENDPOINT_URL");
             var endpoint = artifact.S3 is null ? null : ControllerAwsClientConfiguration.ReadLoopbackEndpoint(configuredEndpoint);
             IAmazonS3 CreateS3(string? region) => RuntimeArtifactLoader.CreateS3Client(region, endpoint);
 
             var (configuration, settings) = await Task.Run(() => RuntimeInput.LoadAsync(artifact,
-                CreateS3, null, lifetime.Stopping), CancellationToken.None)
+                CreateS3, readEnvironment, lifetime.Stopping), CancellationToken.None)
                 .WaitAsync(lifetime.ShutdownDeadline);
             lifetime.Stopping.ThrowIfCancellationRequested();
             bool active = configuration.Mode == ControllerMode.Active;

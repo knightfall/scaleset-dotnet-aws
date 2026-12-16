@@ -185,21 +185,18 @@ public sealed partial class TelemetryWireTests
         await using var output = new StringWriter(CultureInfo.InvariantCulture);
         await using var errors = new StringWriter(CultureInfo.InvariantCulture);
         var original = Console.Out;
-        const string endpointKey = "OTEL_EXPORTER_OTLP_ENDPOINT";
-        string? previousEndpoint = Environment.GetEnvironmentVariable(endpointKey);
         try
         {
-            Environment.SetEnvironmentVariable(endpointKey, receiver.Url);
             Console.SetOut(output);
             Assert.Equal(1, await RunCommand.RunAsync(
                 ["run", "--config", path, "--sha256", digest, "--generation", "7", "--health-addr",
                     $"127.0.0.1:{port}"],
-                TextWriter.Null, errors, _ => Task.FromException(new IOException(Secret)), token));
+                TextWriter.Null, errors, _ => Task.FromException(new IOException(Secret)),
+                key => key == "OTEL_EXPORTER_OTLP_ENDPOINT" ? receiver.Url : null, token));
         }
         finally
         {
             Console.SetOut(original);
-            Environment.SetEnvironmentVariable(endpointKey, previousEndpoint);
         }
 
         Assert.Contains("The controller could not start or continue safely.", errors.ToString(), StringComparison.Ordinal);
@@ -211,6 +208,8 @@ public sealed partial class TelemetryWireTests
         Assert.Equal("run", fields.GetProperty("operation").GetString());
         Assert.Equal("failed", fields.GetProperty("outcome").GetString());
         Assert.Equal("runtime_failure", fields.GetProperty("reason").GetString());
+        Assert.All(receiver.Requests, request => Assert.True(string.IsNullOrEmpty(request.Authorization),
+            "The fatal failure test must not send inherited authorization headers."));
         var payload = Assert.Single(receiver.Requests, static request => IsSignal(request, "logs")).Payload();
         Assert.DoesNotContain(Secret, Encoding.UTF8.GetString(payload), StringComparison.Ordinal);
         var log = new OtlpMessage(payload).Message(1).Message(2).Message(2);
