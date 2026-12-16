@@ -64,14 +64,16 @@ or feature, with its disabled configuration and independent review recorded.
 ### Approval settings
 
 - [ ] With authorized settings access review effective repository and inherited rules, workflow editing powers and exceptions. Follow [production protections](releases/PUBLISHING.md#configure-protections-once).
-- [ ] Confirm strict Actions `check`, squash, resolved discussions, independent approval including the latest push, stale dismissal and no main bypass.
-- [ ] In the qualification repository verify that a writer alone cannot land a workflow edit and that a new push invalidates approval. Verify selected-main-only deployment, separate production reviewer and no self or admin bypass.
-- [ ] Record the read-only settings check run.
+- [ ] Confirm strict Actions `check`, squash, resolved discussions, stale dismissal and no main bypass. Verify main-only production deployment and no administrator bypass.
+- [ ] For `v0.1.0-rc.1` only, record the [owner approval exception](releases/PUBLISHING.md#configure-protections-once), required CodeQL result, sole writer and actual manual production decisions.
+- [ ] For other tags, require independent latest-push and production approval with self-review prevented. In the qualification repository verify that a writer alone cannot land a workflow edit and that a new push invalidates approval.
+- [ ] Record the tag, main commit and read-only settings check run.
 
 ### Publication rehearsal
 
 - [ ] Follow [publisher qualification](releases/PUBLISHING.md#qualify-publisher-authority). Inventory humans, inherited powers, Apps, keys, token scopes, runnable workflows and existing drafts and tags.
-- [ ] Freeze grants. Verify the actual dispatcher and independent approver against the effective writer inventory before and after approval. Confirm only the approved App may create protected tags, with no update or deletion bypass.
+- [ ] Freeze grants. Verify the dispatcher and approver against the effective writer inventory before and after approval. Confirm the sole administrator is the owner and only that role may create protected tags. Keep update and deletion bypass lists empty.
+- [ ] Record the [temporary publisher PAT](releases/PUBLISHING.md#prepare-a-temporary-publisher-pat) owner, selected repository, permissions and expiry. Confirm revocation and secret removal after the attempt. Keep token values out of evidence.
 - [ ] In the isolated repository verify a separate intended contributor cannot publish on a protected test tag or upload to a draft.
 - [ ] With explicit rehearsal approval, confirm the approved path alone checks all nine draft assets, then creates the tag at the verified commit on immutable publication.
 - [ ] Independently [verify the bundle](releases/VERIFYING.md) and confirm a substituted test copy fails. Keep IDs and outcomes. Leave production untouched.

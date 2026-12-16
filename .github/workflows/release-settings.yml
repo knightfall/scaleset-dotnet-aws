@@ -2,6 +2,11 @@ name: Check production release settings
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Intended release tag for the approval policy
+        required: true
+        type: string
 
 permissions: {}
 
@@ -14,7 +19,7 @@ jobs:
     steps:
       - name: Require production-only release credentials
         env:
-          OUTSIDE_PRODUCTION: ${{ secrets.RELEASE_SETTINGS_READ_TOKEN != '' || secrets.RELEASE_PUBLISHER_PRIVATE_KEY != '' }}
+          OUTSIDE_PRODUCTION: ${{ secrets.RELEASE_SETTINGS_READ_TOKEN != '' || secrets.RELEASE_PUBLISHER_PAT != '' }}
         run: |
           if [[ "$OUTSIDE_PRODUCTION" != false ]]; then
             printf '%s\n' '::error::Configure release credentials only in the production environment.'
@@ -39,6 +44,6 @@ jobs:
           persist-credentials: false
       - name: Verify the current repository rules
         env:
-          RELEASE_PUBLISHER_APP_ID: ${{ vars.RELEASE_PUBLISHER_APP_ID }}
+          RELEASE_TAG: ${{ inputs.tag }}
           RELEASE_SETTINGS_READ_TOKEN: ${{ secrets.RELEASE_SETTINGS_READ_TOKEN }}
         run: bash .github/release/production.sh --settings-only
