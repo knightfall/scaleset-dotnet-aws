@@ -1,4 +1,5 @@
 using System.Text;
+using Knightfall.ScaleSet.Aws.Controller.Telemetry;
 using Knightfall.ScaleSet.Aws.Telemetry.Tests;
 using Xunit;
 
@@ -12,6 +13,8 @@ internal static class MixedOtlpAssertions
     internal const string Ready = "scaleset.aws.profile.ready";
     internal const string Assigned = "scaleset.aws.capacity.assigned";
     internal const string Active = "scaleset.aws.capacity.active";
+    private const string Target = "scaleset.aws.capacity.target";
+    private const string LaunchSlots = "scaleset.aws.capacity.available_launch_slots";
 
     private const string AwsPrefix = "Knightfall.ScaleSet.Aws.";
     private const string Core = AwsPrefix + "Core";
@@ -35,7 +38,7 @@ internal static class MixedOtlpAssertions
     private static readonly string[] ClientRetryDimensions = ["dependency", "method", "retry_kind"];
     private static readonly string[] HttpDimensions = ["http.request.method", "http.response.status_code", "network.protocol.version"];
     private static readonly string[] RuntimeDimensions = ["gc.heap.generation"];
-    private static readonly string[] LogDimensions = ["SourceContext", "profile", "provider", "operation", "outcome", "reason"];
+    private static readonly string[] LogDimensions = ["profile", "provider", "operation", "outcome", "reason"];
     private static readonly string[] ResourceKeys =
     [
         "service.name", "service.namespace", "service.version", Instance, "deployment.environment.name",
@@ -198,10 +201,12 @@ internal static class MixedOtlpAssertions
         {
             foreach (var log in resource.Message.Messages(2).SelectMany(scope => scope.Messages(2)))
             {
-                AssertSafeText(log.Message(5).Text(1), forbidden);
+                string template = log.Message(5).Text(1);
+                AssertSafeText(template, forbidden);
+                Assert.True(template is TelemetryNames.EventTemplate or TelemetryNames.DecisionTemplate or "Controller diagnostic event");
                 var tags = AssertAttributes(log, 6, LogDimensions, forbidden);
                 AssertProfile(tags, profiles);
-                captured.Add(new CapturedLog(resource.InstanceId, Convert.ToHexString(log.BytesOrEmpty(9)),
+                captured.Add(new CapturedLog(resource.InstanceId, tags, Convert.ToHexString(log.BytesOrEmpty(9)),
                     Convert.ToHexString(log.BytesOrEmpty(10))));
             }
         }
@@ -216,7 +221,20 @@ internal static class MixedOtlpAssertions
         foreach (var profile in profiles)
         {
             Assert.Contains(gauges, point => point.Name == Ready && point.Tags["profile"] == profile.Key);
+            Assert.Contains(gauges, point => point.Name == Target && point.Tags["profile"] == profile.Key);
+            Assert.Contains(gauges, point => point.Name == LaunchSlots && point.Tags["profile"] == profile.Key);
             Assert.Contains(relevantSpans, span => span.Scope == Core && span.Name == "scaleset.aws.reconcile.profile" && Matches(span, profile));
+            if (requireLogs)
+            {
+                Assert.Contains(logs, log => Selected(log.InstanceId) && log.Tags.GetValueOrDefault("profile") == profile.Key &&
+                    log.Tags.GetValueOrDefault("operation") == "capacity_plan" &&
+                    log.Tags.GetValueOrDefault("reason") is "capacity_requested" or "target_met" or "headroom_unavailable");
+                Assert.Contains(logs, log => Selected(log.InstanceId) && log.Trace.Length == 32 && log.Span.Length == 16 &&
+                    log.Tags.GetValueOrDefault("profile") == profile.Key && log.Tags.GetValueOrDefault("operation") == "reconcile" &&
+                    log.Tags.GetValueOrDefault("reason") == "profile_current" && log.Tags.GetValueOrDefault("outcome") == "success" &&
+                    relevantSpans.Any(span => span.InstanceId == log.InstanceId && span.Trace == log.Trace && span.Id == log.Span &&
+                        span.Name == "scaleset.aws.reconcile.profile" && AwsDimensions.All(key => span.Tags.GetValueOrDefault(key) == log.Tags[key])));
+            }
             string providerScope = AwsPrefix + (profile.Value == "ec2" ? "Providers.Ec2" : "Providers.Fargate");
             Assert.Contains(relevantSpans, span => span.Scope == providerScope && Matches(span, profile));
             Assert.Contains(relevantSpans, span => span.Scope == GitHub &&
@@ -235,11 +253,6 @@ internal static class MixedOtlpAssertions
             .SelectMany(scope => scope.Messages(2)).Select(metric => metric.Text(1)).ToHashSet(StringComparer.Ordinal);
         Assert.Contains("scaleset.client.requests", clientMetrics);
         Assert.Contains("scaleset.client.request.duration", clientMetrics);
-        if (requireLogs)
-        {
-            Assert.Contains(logs, log => Selected(log.InstanceId) && log.Trace.Length == 32 && log.Span.Length == 16 &&
-                relevantSpans.Any(span => span.InstanceId == log.InstanceId && span.Trace == log.Trace && span.Id == log.Span));
-        }
 
         bool Selected(string instanceId) => current is null || instanceId == current;
     }
@@ -334,7 +347,7 @@ internal static class MixedOtlpAssertions
         }
     }
 
-    private static bool IsGauge(string name) => name is Ready or Assigned or Active;
+    private static bool IsGauge(string name) => name is Ready or Assigned or Active or Target or LaunchSlots;
 
     private static IEnumerable<ExportResource> ReadResources(IReadOnlyList<OtlpCapture> captures, string? path = null)
     {
@@ -355,5 +368,5 @@ internal static class MixedOtlpAssertions
 
     private sealed record ExportResource(int Batch, string Path, string InstanceId, Dictionary<string, string> Attributes, OtlpMessage Message);
     private sealed record CapturedSpan(string InstanceId, string Scope, string Name, Dictionary<string, string> Tags, string Trace, string Id, string Parent);
-    private sealed record CapturedLog(string InstanceId, string Trace, string Span);
+    private sealed record CapturedLog(string InstanceId, Dictionary<string, string> Tags, string Trace, string Span);
 }

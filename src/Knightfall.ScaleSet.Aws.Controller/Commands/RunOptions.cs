@@ -6,7 +6,7 @@ namespace Knightfall.ScaleSet.Aws.Controller.Commands;
 
 internal sealed record RunOptions(
     string? ConfigPath, string? S3Uri, string? VersionId, string Sha256, long Generation,
-    string? HealthAddress, string? OtlpEndpoint, string? Ec2Queue, string? EcsQueue)
+    string? HealthAddress, string? Ec2Queue, string? EcsQueue)
 {
     internal static RunOptions? Parse(string[] args)
     {
@@ -21,7 +21,7 @@ internal sealed record RunOptions(
             string name = args[index];
             string value = args[index + 1];
             if (name is not ("--config" or "--config-s3-uri" or "--config-version-id" or "--sha256" or "--generation" or
-                "--health-addr" or "--otlp-endpoint" or "--ec2-event-queue-url" or "--ecs-event-queue-url") ||
+                "--health-addr" or "--ec2-event-queue-url" or "--ecs-event-queue-url") ||
                 !ConfigVerifyCommand.HasValue(value) || !options.TryAdd(name, value))
             {
                 return null;
@@ -41,8 +41,7 @@ internal sealed record RunOptions(
         }
 
         return new RunOptions(configPath, s3Uri, versionId, sha256, generation, options.GetValueOrDefault("--health-addr"),
-            options.GetValueOrDefault("--otlp-endpoint"), options.GetValueOrDefault("--ec2-event-queue-url"),
-            options.GetValueOrDefault("--ecs-event-queue-url"));
+            options.GetValueOrDefault("--ec2-event-queue-url"), options.GetValueOrDefault("--ecs-event-queue-url"));
     }
 
     internal ControllerEventQueues BindQueues(RuntimeConfiguration configuration, Uri? loopback)

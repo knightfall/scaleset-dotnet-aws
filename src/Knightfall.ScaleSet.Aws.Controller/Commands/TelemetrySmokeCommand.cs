@@ -16,21 +16,16 @@ public static partial class TelemetrySmokeCommand
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(error);
-        string? endpoint = null;
-        if (args is ["telemetry-smoke", "--otlp-endpoint", var supplied])
+        if (args is not ["telemetry-smoke"])
         {
-            endpoint = supplied;
-        }
-        else if (args is not ["telemetry-smoke"])
-        {
-            await error.WriteLineAsync("Usage: telemetry-smoke [--otlp-endpoint URL]").ConfigureAwait(false);
+            await error.WriteLineAsync("Use telemetry-smoke with OTEL_EXPORTER_OTLP_ENDPOINT set.").ConfigureAwait(false);
             return 2;
         }
 
         TelemetrySettings settings;
         try
         {
-            settings = TelemetrySettings.Load(endpoint);
+            settings = TelemetrySettings.Load();
         }
         catch (TelemetrySettingsException ex)
         {
@@ -39,7 +34,7 @@ public static partial class TelemetrySmokeCommand
         }
         if (settings.IsDisabled || settings.Traces is null || settings.Metrics is null || settings.Logs is null)
         {
-            await error.WriteLineAsync("Telemetry smoke requires enabled endpoints for traces, metrics, and logs.").ConfigureAwait(false);
+            await error.WriteLineAsync("Telemetry smoke requires OTEL_EXPORTER_OTLP_ENDPOINT and all three signals enabled.").ConfigureAwait(false);
             return 2;
         }
         return await VerifyAsync(settings, output, error).ConfigureAwait(false);

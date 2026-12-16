@@ -13,40 +13,50 @@ The controller reads telemetry settings at startup. Set them through process
 environment variables for a local process, or use the CDK deployment's separate
 `--telemetry` JSON file for ECS. Runner YAML and digest-pinned runtime JSON carry
 the profile configuration. Telemetry settings apply to the whole controller.
-Each profile is identified on its relevant signals.
+Each profile is identified on its relevant signals. Set
+`OTEL_EXPORTER_OTLP_ENDPOINT` on the controller process to enable all three
+exports. The default protocol is gRPC. The controller never contacts an
+implicit localhost receiver. The one-shot dry run reserves stdout for JSON.
 
 | Setting | Accepted configuration |
 | --- | --- |
 | `OTEL_SDK_DISABLED` | `true` disables remote export of all signals and leaves sanitized console logging enabled. Supplied settings are still validated. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Common base URL. `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, and `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` take precedence for their respective signals. With only a signal endpoint, only that signal exports. With no endpoints, the controller uses console logging. |
-| `--otlp-endpoint URL` | Common base URL override on `run` and `telemetry-smoke`. Clear all three per-signal endpoint variables before using this option. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Single collector base URL for logs, traces and metrics. Without it, `run` logs to the console and remote export stays off. |
+| `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`, `OTEL_LOGS_EXPORTER` | Each defaults to `otlp` with a configured endpoint. Set one to `none` to disable that remote signal independently. Other exporter names and lists are rejected. |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` by default, or `http/protobuf`. A per-signal `_PROTOCOL` replaces the common setting. |
 | `OTEL_EXPORTER_OTLP_TIMEOUT` | Integer milliseconds, 1–5,000, default 3,000. A per-signal `_TIMEOUT` replaces the common setting. |
 | `OTEL_EXPORTER_OTLP_HEADERS` | Comma-separated key/value pairs, parsed once. Percent-encode delimiters in values, for example `%20` for a space. A per-signal `_HEADERS` replaces the entire common set. An empty per-signal value selects no headers. The parser accepts up to 16 distinct pairs and 8,192 characters in the input. Each header name is limited to 64 characters and each decoded value to 2,048 printable ASCII characters. |
-| `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG` | Default `parentbased_traceidratio` with root ratio `0.1`. Set a decimal ratio from `0` to `1`. For a short diagnostic window, choose `parentbased_always_on` and omit the argument. |
+| `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG` | Default `parentbased_traceidratio` samples 10% of roots. Both that sampler and `traceidratio` accept a decimal ratio from `0` to `1`. Plain `traceidratio` defaults to `1`. Omit the argument for `always_on`, `always_off`, `parentbased_always_on` and `parentbased_always_off`. Parent-based samplers respect the parent decision. Sampling affects traces independently of metrics and logs. |
 | `OTEL_METRIC_EXPORT_INTERVAL` | Integer milliseconds, 1,000–3,600,000, default 30,000. Review alert windows when changing it. |
 | `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` | Service name defaults to `scaleset-aws-controller` and accepts up to 128 characters. The supported resource override is `deployment.environment.name`, up to 64 characters, default `development`. Names permit ASCII letters, digits, period, underscore, and hyphen. Set the tier explicitly in deployed environments. |
 
-Use absolute HTTP or HTTPS URLs without user info, query strings, or fragments.
+**Upgrading an existing deployment** requires moving any `--otlp-endpoint`
+argument into `OTEL_EXPORTER_OTLP_ENDPOINT`. Remove
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`
+and `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`. The controller rejects nonempty
+signal-specific endpoints before starting cloud work. Route signals to
+different backends at the Collector. Verify all configured headers belong
+to the shared destination.
+
+Use an absolute HTTP or HTTPS URL without user info, query strings, or fragments.
 Use HTTPS for remote receivers. For HTTP/protobuf a common base URL can include
 a path prefix. The controller appends `/v1/traces`, `/v1/metrics`, and
-`/v1/logs` to it. A per-signal HTTP/protobuf endpoint is the complete request
-URL. For gRPC use a base URL, including any routing prefix your receiver
-requires. The controller appends the signal's gRPC service method. Set the
-protocol explicitly when testing. [OTLP exporter specification](https://opentelemetry.io/docs/specs/otel/protocol/exporter/)
+`/v1/logs` to it. Leave the signal suffix off the base URL.
+For gRPC use a base URL, including any routing prefix your receiver
+requires. The controller appends the signal's gRPC service method.
+[OTLP exporter specification](https://opentelemetry.io/docs/specs/otel/protocol/exporter/)
 
-### Probe an HTTP/protobuf receiver
+### Verify all three signals locally
 
-With a receiver already listening on loopback, run from the repository root.
-Use a separate staging receiver or pipeline for diagnostic traffic.
+Start with a clean shell and a test receiver listening on loopback. From the
+repository root, a gRPC smoke test needs just the endpoint.
 
 ```sh
-OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf \
-  dotnet run --project src/Knightfall.ScaleSet.Aws.Controller -- \
-  telemetry-smoke --otlp-endpoint http://127.0.0.1:4318
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4317
+dotnet run --project src/Knightfall.ScaleSet.Aws.Controller -- telemetry-smoke
 ```
 
-The command sends a correlated trace and log plus a metric without AWS or
+`telemetry-smoke` sends a correlated trace and log plus a metric without AWS or
 GitHub credentials. It requires all three exports and samples its test span.
 Exit code 2 means invalid, disabled, or incomplete configuration. Exit code 1
 means export or shutdown failed, including a rejected payload, invalid
@@ -55,7 +65,37 @@ all three signals. An accepted response with a warning and zero rejected
 records also exits zero. Inspect the receiver's downstream pipeline and query
 the backend separately to confirm usable data. [OTLP response semantics](https://opentelemetry.io/docs/specs/otlp/)
 
+For an HTTP/protobuf receiver, set the base URL and protocol together.
+
+```sh
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+```
+
+With either protocol, exercise real planning for four profiles without AWS
+or GitHub calls. Sample this single command fully to see the whole trace.
+
+```sh
+OTEL_TRACES_SAMPLER=parentbased_always_on \
+  dotnet run --project src/Knightfall.ScaleSet.Aws.Controller -- \
+  reconcile --config testdata/config/runtime/mixed-ec2-fargate.json --dry-run --once
+```
+
+The command prints one JSON report. In the receiver, look for four
+`operation=dry_run` logs, a `scaleset.aws.controller.dry_run` trace with
+profile and capacity planning spans, and the `scaleset.aws.reconcile.duration`
+histogram. The fixture has no demand source, so each decision has
+`outcome=unknown` and `reason=demand_unavailable`. The dry run never publishes
+live capacity gauges. It logs the last decision per profile for a replay.
+
 ### Configure ECS and header secrets
+
+The CDK deployment sets the controller container's environment from
+`--telemetry`. Exporting variables in the shell that runs CDK does not
+configure the ECS task. Put the shared base URL in `exporters.common.endpoint`.
+CDK emits one `OTEL_EXPORTER_OTLP_ENDPOINT` on the controller container.
+For a gRPC receiver that needs no headers, the minimal file is
+`{"exporters":{"common":{"endpoint":"https://otel.example.net:4317"}}}`.
 
 Save the following as a strict UTF-8 JSON file such as `telemetry.json`. The
 file must be at most 64 KiB and contain unique object member names. Use the
@@ -82,11 +122,9 @@ This example uses gRPC. Test a TLS listener that supports HTTP/2.
 }
 ```
 
-For an HTTP/protobuf ECS receiver, replace the `exporters` block with the
-following shape. This example sends all signals to the common receiver and
-routes metrics to an explicit URL. The credentials for both URLs must be
-valid on their respective receivers. If metrics need different credentials,
-add a `headersSecret` under `metrics`.
+For an HTTP/protobuf ECS receiver, the same setting can include a routing
+prefix shared by all signals. This example sends metrics to
+`https://otel.example.net:4318/otlp/v1/metrics`.
 
 ```json
 {
@@ -98,26 +136,23 @@ add a `headersSecret` under `metrics`.
       "headersSecret": {
         "secretArn": "arn:aws:secretsmanager:ap-southeast-2:111122223333:secret:scaleset-otlp-headers-a1b2c3"
       }
-    },
-    "metrics": {
-      "endpoint": "https://metrics.example.net:4318/ingest/v1/metrics"
     }
   }
 }
 ```
 
 The typed JSON accepts `sdkDisabled`, `serviceName`, `deploymentEnvironment`,
-`metricExportIntervalMs`, `sampler`, and `exporters`. Under `exporters`, use
-`common`, `traces`, `metrics`, or `logs`. Each can carry `endpoint`,
-`protocol`, `timeoutMs`, and `headersSecret`. An optional
+`metricExportIntervalMs`, `sampler`, and `exporters`. Only `common` can carry
+`endpoint`. The optional `traces`, `metrics` and `logs` settings can override
+`protocol`, `timeoutMs` and `headersSecret` for that receiver. An optional
 `headersSecret.kmsKeyArn` identifies the exact customer-managed KMS key.
 Omit it when the secret uses the AWS-managed Secrets Manager key.
 The secret and key ARNs must match the deployment's AWS partition, account, and
 Region. CDK rejects unknown fields, duplicate keys, literal header values, and
 partial secret ARNs.
 
-Use HTTPS for every remote exporter that sends headers. This applies to
-both protocols and to signal endpoints that inherit the common headers. HTTP
+Use HTTPS whenever any signal sends headers to a remote receiver. This applies to
+both protocols. HTTP
 with headers is supported for `localhost` and literal loopback addresses used
 in local smoke tests. CDK checks secret references, and the controller validates
 the resolved endpoint and headers before registering the exporters.
@@ -152,7 +187,48 @@ generation and exact runtime configuration in the guarded deployment.
 Keep a known-good telemetry settings file with the deployment record so an
 application rollback can restore the intended receiver and sampling.
 
+## Read structured logs
+
+The controller emits Serilog message templates with separate properties.
+Console JSON carries `Timestamp`, `Level`, `MessageTemplate`, `Properties` and,
+when available, `TraceId` and `SpanId`. OTLP carries the same template once
+in the log body, the source in the instrumentation scope, and trace and span
+IDs in their native fields. Neither output includes a rendered message.
+
+For example, a decision has the template
+`{operation} for {provider} profile {profile} returned {outcome} ({reason})`.
+Query the properties directly. A profile with a positive deficit and no
+available slots can report the following attributes.
+
+```json
+{
+  "operation": "capacity_plan",
+  "provider": "ec2",
+  "profile": "linux-ec2-docker",
+  "outcome": "deferred",
+  "reason": "headroom_unavailable"
+}
+```
+
 ## Build dashboards and alerts
+
+Start with the structured `operation=reconcile` logs. The active controller
+logs the initial result for each profile and each change of outcome or reason.
+For example, `listener_poll_failed` identifies a failed poll,
+`listener_storage_rejected` indicates a rejected storage operation,
+`inventory_incomplete` points to provider observations and
+`profile_current` indicates readiness. A continuing outage produces at most
+one repeat warning every 30 seconds per unchanged decision. For sampled
+passes, follow the log's trace and span IDs to `scaleset.aws.reconcile.profile`.
+Use that same profile, provider, outcome and reason on the duration histogram
+to check how often the issue occurs, including unsampled passes.
+
+Filter `operation=capacity_plan` for changes in the planner's decision.
+`capacity_requested` means the plan proposes starts. Confirm execution on
+the provider spans. For `headroom_unavailable`, compare target and deficit
+with available launch slots. Zero means no launch slots are available.
+An absent gauge means there is insufficient current evidence. Check
+`target_met` for a return to sufficient planned capacity.
 
 Use the logical OTLP instrument names below. Map names, units, resource fields,
 and histogram quantiles to your backend's ingestion model. Preserve
@@ -208,7 +284,7 @@ decrease in work or a sudden failure spike.
 
 | View | Query recipe | Starting alert |
 | --- | --- | --- |
-| Profile capacity | Plot latest `scaleset.aws.capacity.assigned`, `.active`, `.idle`, `.starting`, `.unknown`, and `.deficit` per profile and owner. Add `.configured_max`, `.configured_idle_reserve`, `scaleset.aws.profile.ready`, `scaleset.aws.inventory.age`, and `scaleset.aws.reconcile.age`. Use zero for an observed count of zero. | Ready is zero or absent for 2 minutes for an expected profile. On a fresh owner, alert on positive deficit or inventory older than 2 minutes for 2 minutes. Show stale capacity as unknown. |
+| Profile capacity | Plot latest `scaleset.aws.capacity.assigned`, `.target`, `.active`, `.idle`, `.starting`, `.unknown`, `.deficit` and `.available_launch_slots` per profile and owner. Add `.configured_max`, `.configured_idle_reserve`, `scaleset.aws.profile.ready`, `scaleset.aws.inventory.age`, and `scaleset.aws.reconcile.age`. Use zero for an observed count of zero. | Ready is zero or absent for 2 minutes for an expected profile. On a fresh owner, alert on positive deficit or inventory older than 2 minutes for 2 minutes. Show stale capacity as unknown. |
 | GitHub listener | Compute p95 `scaleset.aws.listener.operation.duration` for `operation=poll` and separately for `operation=acknowledge`. Chart increases in `scaleset.aws.listener.operations` for `admission-reserve`, `admission-settle`, `checkpoint-settled`, and `session-quarantine`, split by outcome. Plot `scaleset.aws.listener.cooldown.remaining`. | Investigate three or more failed, unknown, or fenced attempts in 5 minutes, sustained cooldown with pending demand, or p95 acknowledgement over 2 seconds for 5 minutes with sufficient traffic. Establish a poll baseline from the target's long-poll behavior. Ordinary empty polls and one retry are routine. |
 | Released GitHub Client | Chart request/error rate and p95 using `scaleset.client.requests` and `scaleset.client.request.duration` by `dependency`, `method`, and `status_class`. Chart `scaleset.client.retries` by `dependency`, `method`, and `retry_kind`. These are process-level measurements from `ScaleSet.Client`. | Start with errors above 5% of requests for 5 minutes with at least 20 requests, tracking `5xx` and `none` separately from `4xx`. Compare retries against a rolling baseline and correlate sustained increases with the per-profile AWS listener measurements. The released Listener contributes spans. |
 | AWS execution | Plot `scaleset.aws.provider.operations` and p95 `scaleset.aws.provider.operation.duration` for `run_instances`, `run_instances_failover`, `terminate_instances`, `run_task`, and `stop_task`. Filter readbacks separately. Plot increases in `scaleset.aws.ec2.az_failovers` and `scaleset.aws.ec2.template_drifts`. | Investigate three or more provider failures or unknown outcomes in 5 minutes, or recurring drift while deficit persists. For Fargate replay use the sampled DynamoDB `fargate-replay` operation and its `replay_window` or `incomplete_readback` reason with the exact journal deadline and task readback. |

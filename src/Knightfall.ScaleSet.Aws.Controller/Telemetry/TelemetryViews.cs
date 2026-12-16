@@ -9,7 +9,8 @@ internal static class TelemetryViews
     private static readonly FrozenSet<string> ProfileMetrics = new[]
     {
         "capacity.assigned", "capacity.active", "capacity.idle", "capacity.starting", "capacity.unknown",
-        "capacity.deficit", "capacity.drift", "capacity.orphan_candidates", "inventory.age", "reconcile.age",
+        "capacity.target", "capacity.deficit", "capacity.available_launch_slots", "capacity.drift", "capacity.orphan_candidates",
+        "inventory.age", "reconcile.age",
         "cleanup.oldest_age", "capacity.configured_max", "capacity.configured_idle_reserve", "effects.unfinished", "listener.cooldown.remaining", "profile.ready",
     }.ToFrozenSet(StringComparer.Ordinal);
 

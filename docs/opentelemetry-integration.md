@@ -16,7 +16,7 @@ V1 exports controller signals and instruments the reusable bootstrap library. Bo
 | --- | --- |
 | `Core`, `DynamoDb`, `GitHub`, `Providers.Ec2`, `Providers.Fargate`, `Handoff`, `RunnerBootstrap` | Emit `ILogger<T>`, `ActivitySource`, and `Meter` signals. No exporter, Serilog, or OpenTelemetry SDK initialization; no AWS/GitHub SDK types added to Core. |
 | `Controller` composition root | Own one trace provider, one metric provider, and one Serilog pipeline; build one validated settings/resource snapshot for all three signals. |
-| Serilog pipeline | Export logs through `Serilog.Sinks.OpenTelemetry` and retain sanitized console output. No additional OpenTelemetry logging provider, SerilogTracing subscription, or log-to-span conversion. |
+| Serilog pipeline | Keep the allowlisted message template, structured properties, severity, timestamp and correlation IDs. Write `MessageTemplate` to console JSON and use `IncludedData.TemplateBody` for OTLP. Omit rendered messages and a duplicate template attribute. Use one Serilog sink for OTLP logs. |
 | OpenTelemetry SDK | Export activities and measurements through the OTLP exporter. Subscribe explicitly to the sources/meters below and approved HTTP/runtime instrumentation. |
 | Operator receiver | Route, store, query, and optionally sample exported signals. Deployment and retention remain operator responsibilities. |
 
@@ -32,7 +32,7 @@ The [released SDK baseline](dependency-baseline.md) provides these telemetry con
 | Listener metrics | No `ScaleSet.Listener` meter in this release | Emit AWS-owned listener measurements from application adapters; do not invent an upstream meter or require an SDK change. |
 | `Knightfall.ScaleSet.Aws.*` | New application instrumentation | Maintain a tested, explicit source/meter inventory named by owning assembly; keep instrumentation lifetimes independent of individual profiles. |
 
-Verify these contracts against the release [Client diagnostics](https://github.com/knightfall/scaleset.NET/blob/v0.1.0-alpha.2/src/ScaleSet.Client/Transport/ScaleSetClientDiagnostics.cs), [Listener pump](https://github.com/knightfall/scaleset.NET/blob/v0.1.0-alpha.2/src/ScaleSet.Listener/ScaleSetListenerPump.cs), and [Listener operations](https://github.com/knightfall/scaleset.NET/blob/v0.1.0-alpha.2/src/ScaleSet.Listener/ListenerOperations.cs). Pin captured-payload assertions to the consumed package version.
+Verify these contracts against the release [Client diagnostics](https://github.com/knightfall/scaleset.NET/blob/v0.1.0-rc.1/src/ScaleSet.Client/Transport/ScaleSetClientDiagnostics.cs), [Listener pump](https://github.com/knightfall/scaleset.NET/blob/v0.1.0-rc.1/src/ScaleSet.Listener/ScaleSetListenerPump.cs), and [Listener operations](https://github.com/knightfall/scaleset.NET/blob/v0.1.0-rc.1/src/ScaleSet.Listener/ListenerOperations.cs). Pin captured-payload assertions to the consumed package version.
 
 ## Resources, profiles, and correlation
 
@@ -71,7 +71,7 @@ The [controller metric catalog](telemetry-metrics.md) gives the units and observ
 
 | Instrument suffix | Kind | Meaning |
 | --- | --- | --- |
-| `capacity.assigned`, `.active`, `.idle`, `.starting`, `.unknown`, `.deficit`, `.drift`, `.orphan_candidates` | Observable gauges | Separate per-profile counts; never coerce missing evidence into zero. Document the precise existing planner meaning of each count. |
+| `capacity.assigned`, `.target`, `.active`, `.idle`, `.starting`, `.unknown`, `.deficit`, `.available_launch_slots`, `.drift`, `.orphan_candidates` | Observable gauges | Separate per-profile counts. Leave missing observations absent. See the [metric catalog](telemetry-metrics.md) for the planner meaning of each count. |
 | `inventory.age`, `reconcile.age`, `cleanup.oldest_age` | Observable gauges | Age of the last valid observation, last completed reconciliation, and oldest eligible pending cleanup. Expose freshness alongside capacity. |
 | `reconcile.duration`, `listener.operation.duration`, `provider.operation.duration`, `handoff.duration`, `startup.duration` | Histograms | Elapsed time at the named boundary, with bounded outcome/reason and documented start/end evidence. |
 | `listener.operations`, `provider.operations`, `lease.losses`, `dynamodb.conflicts`, `effect.rebuild.pages`, `ec2.az_failovers`, `ec2.template_drifts` | Counters | Completed attempts/events, including bounded outcomes. Retries count as attempts; they do not inflate distinct launches. |
@@ -89,36 +89,26 @@ Telemetry is process/deployment configuration, not per-profile routing configura
 
 | Setting | V1 behavior |
 | --- | --- |
-| No endpoint | Console logging only; do not silently dial localhost. `telemetry-smoke` requires an endpoint. |
+| No endpoint | Keep sanitized console logging for `run` and reserve stdout for JSON on one-shot reconciliation. `telemetry-smoke` requires an endpoint. |
+| `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`, `OTEL_LOGS_EXPORTER` | Each supports `otlp` for a configured endpoint or `none` for no remote export. Smoke requires all three signals. |
 | `OTEL_SDK_DISABLED=true` | Disable all remote signal exports, including the separately configured Serilog OTLP sink; keep sanitized console logs. Reject a contradictory explicit `telemetry-smoke` invocation. |
-| `--otlp-endpoint` | Highest-priority common base endpoint for all signals. Reject simultaneous per-signal endpoint overrides to avoid an ambiguous CLI contract. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` and `..._TRACES_ENDPOINT`, `..._METRICS_ENDPOINT`, `..._LOGS_ENDPOINT` | Per-signal endpoint wins over common environment endpoint. With no common endpoint, only explicitly configured signals export; smoke requires all three. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Single collector base URL for all enabled signals. Reject per-signal destinations. CDK supplies this variable from `exporters.common.endpoint`. |
 | Common/per-signal `..._PROTOCOL` | Support `grpc` and `http/protobuf`, with per-signal precedence. Application default is explicit `grpc`; reject unsupported values. Do not infer protocol from a port. |
 | Common/per-signal `..._HEADERS` | Parse once into secret-bearing in-memory settings. A per-signal setting replaces the common header set. Require HTTPS on the effective endpoint for each remote signal that sends headers. Allow local HTTP loopback for smoke tests. Never print values or serialize them into config artifacts. |
 | Common/per-signal `..._TIMEOUT` | Positive milliseconds, default 3,000 and maximum 5,000 for this controller. Per-signal precedence; all retries fit the same deadline. |
-| `OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG` | Default `parentbased_traceidratio` with root ratio `0.1`; permit a validated ratio in `[0,1]`. Permit `parentbased_always_on` for diagnosis. Smoke/contract tests explicitly sample all test traces. |
+| `OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG` | Default `parentbased_traceidratio` with root ratio `0.1`. Support `always_on`, `always_off`, `traceidratio` and their `parentbased_` variants. Only ratio samplers take an argument in `[0,1]`. Smoke explicitly samples its test trace. |
 | `OTEL_METRIC_EXPORT_INTERVAL` | Default 30,000 ms; validate a documented finite range compatible with the exporter deadline. Smoke forces collection without waiting for the production interval. |
 | `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | Apply the resource allowlist and reserved-field rules above; reject malformed or conflicting identity fields. |
 
 Resolve all settings once before starting AWS/GitHub clients. Disable secondary environment parsing by the logging sink so it cannot override validated options; the [Serilog sink documents both this override behavior and log/trace mapping](https://github.com/serilog/serilog-sinks-opentelemetry). Explicitly configure trace/metric exporters and logs separately; an all-signal helper must not create a second log exporter.
 
-For HTTP/protobuf, append `v1/traces`, `v1/metrics`, and `v1/logs` to a common base URL; use per-signal URLs exactly as supplied. Normalize once, then adapt to each pinned exporter/sink API without adding the suffix twice. Follow the [OTLP endpoint rules](https://opentelemetry.io/docs/specs/otel/protocol/exporter/). Validate absolute HTTP(S) URLs, reject user info/query/fragment and credential-bearing endpoints, and test trailing slashes and path prefixes. Permit HTTP for explicit loopback/private receivers; use HTTPS for remote examples with normal certificate verification, never a validation bypass.
+For HTTP/protobuf, append `v1/traces`, `v1/metrics` and `v1/logs` to the shared base URL. For gRPC, append the signal's service method. Normalize once, then adapt to each pinned exporter or sink API. Follow the [OTLP endpoint rules](https://opentelemetry.io/docs/specs/otel/protocol/exporter/). Validate absolute HTTP(S) URLs, reject user info, query strings and fragments, and test trailing slashes and path prefixes. Use HTTPS with normal certificate verification for remote receivers.
 
 Use literal unreserved ASCII characters in endpoint paths and avoid `.` and `..` path segments. Encode square brackets in the path as `%5B` and `%5D`. Unicode path characters may be supplied directly or as percent-encoded UTF-8 with uppercase hexadecimal digits. IPv6 host literals still use brackets in the URL authority.
 
 ECS header secrets are explicit secret references injected by the **execution role**, never plaintext CDK context, task environment values, runtime JSON, synthesized outputs, or log messages. Any extra secret/KMS grants belong to the narrowly scoped execution role; the dry-run task role still has no Secrets Manager reads. The ECS secret reference requests the `AWSCURRENT` staging label, and the execution-role grant requires that label. Secret rotation takes effect on task replacement. V1 requires no custom collector trust/mTLS feature; do not conflate this standard OTLP transport with deferred GitHub transport changes.
 
-Example target environment, to become executable with T19/T20 (not a command available in the current scaffold):
-
-```sh
-OTEL_SERVICE_NAME=scaleset-aws-controller
-OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=development
-OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
-OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-OTEL_TRACES_SAMPLER=parentbased_traceidratio
-OTEL_TRACES_SAMPLER_ARG=0.1
-OTEL_METRIC_EXPORT_INTERVAL=30000
-```
+The [operator guide](operator-telemetry.md#verify-all-three-signals-locally) shows how to exercise all three signals with an environment-only configuration, a local OTLP receiver and the mixed-profile dry run.
 
 ## Redaction, exporter isolation, and shutdown
 

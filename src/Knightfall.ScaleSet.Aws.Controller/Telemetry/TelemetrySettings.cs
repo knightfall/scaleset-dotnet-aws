@@ -17,7 +17,7 @@ public sealed class TelemetrySettings
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private TelemetrySettings(bool disabled, IReadOnlyDictionary<string, object> attributes, FrozenDictionary<string, string> profiles,
-        TelemetryEndpoint? traces, TelemetryEndpoint? metrics, TelemetryEndpoint? logs, double traceRatio, int metricIntervalMilliseconds)
+        TelemetryEndpoint? traces, TelemetryEndpoint? metrics, TelemetryEndpoint? logs, TraceSampling sampling, int metricIntervalMilliseconds)
     {
         IsDisabled = disabled;
         ResourceAttributes = attributes;
@@ -25,7 +25,7 @@ public sealed class TelemetrySettings
         Traces = traces;
         Metrics = metrics;
         Logs = logs;
-        TraceRatio = traceRatio;
+        Sampling = sampling;
         MetricIntervalMilliseconds = metricIntervalMilliseconds;
     }
 
@@ -35,10 +35,10 @@ public sealed class TelemetrySettings
     internal TelemetryEndpoint? Traces { get; }
     internal TelemetryEndpoint? Metrics { get; }
     internal TelemetryEndpoint? Logs { get; }
-    internal double TraceRatio { get; }
+    internal TraceSampling Sampling { get; }
     internal int MetricIntervalMilliseconds { get; }
 
-    public static TelemetrySettings Load(string? endpointOverride = null, RuntimeConfiguration? runtime = null,
+    public static TelemetrySettings Load(RuntimeConfiguration? runtime = null,
         Func<string, string?>? readEnvironment = null)
     {
         var read = readEnvironment ?? Environment.GetEnvironmentVariable;
@@ -49,16 +49,15 @@ public sealed class TelemetrySettings
         int commonTimeout = ReadMilliseconds(read(Exporter + "TIMEOUT"), 3_000, minimum: 1, maximum: 5_000, Exporter + "TIMEOUT");
         var commonHeaders = ReadHeaders(read(Exporter + "HEADERS"), Exporter + "HEADERS") ?? FrozenDictionary<string, string>.Empty;
         var common = new CommonSettings(commonEndpoint, commonProtocol, commonTimeout, commonHeaders);
-        var overridden = ReadUri(endpointOverride, "--otlp-endpoint");
-        var traces = ReadEndpoint(read, TelemetrySignal.Traces, common, overridden);
-        var metrics = ReadEndpoint(read, TelemetrySignal.Metrics, common, overridden);
-        var logs = ReadEndpoint(read, TelemetrySignal.Logs, common, overridden);
-        double ratio = ReadTraceRatio(read);
+        var traces = ReadEndpoint(read, TelemetrySignal.Traces, common);
+        var metrics = ReadEndpoint(read, TelemetrySignal.Metrics, common);
+        var logs = ReadEndpoint(read, TelemetrySignal.Logs, common);
+        var sampling = ReadSampling(read);
         int interval = ReadMilliseconds(read("OTEL_METRIC_EXPORT_INTERVAL"), 30_000, minimum: 1_000,
             maximum: 3_600_000, "OTEL_METRIC_EXPORT_INTERVAL");
         var settings = new TelemetrySettings(disabled, attributes, FrozenDictionary<string, string>.Empty,
             disabled ? null : traces, disabled ? null : metrics,
-            disabled ? null : logs, ratio, interval);
+            disabled ? null : logs, sampling, interval);
         return runtime is null ? settings : settings.WithRuntimeConfiguration(runtime);
     }
 
@@ -72,42 +71,42 @@ public sealed class TelemetrySettings
             ["cloud.region"] = runtime.Aws.Region,
         };
         return new TelemetrySettings(IsDisabled, attributes.ToFrozenDictionary(StringComparer.Ordinal), ReadProfiles(runtime),
-            Traces, Metrics, Logs, TraceRatio, MetricIntervalMilliseconds);
+            Traces, Metrics, Logs, Sampling, MetricIntervalMilliseconds);
     }
 
-    private static TelemetryEndpoint? ReadEndpoint(Func<string, string?> read, TelemetrySignal signal, CommonSettings common, Uri? endpointOverride)
+    private static TelemetryEndpoint? ReadEndpoint(Func<string, string?> read, TelemetrySignal signal, CommonSettings common)
     {
-        string prefix = Exporter + signal.ToString().ToUpperInvariant() + "_";
+        string name = signal.ToString().ToUpperInvariant();
+        string exporterKey = $"OTEL_{name}_EXPORTER";
+        bool export = read(exporterKey)?.Trim().ToLowerInvariant() switch
+        {
+            null or "" or "otlp" => true,
+            "none" => false,
+            _ => throw Invalid(exporterKey),
+        };
+        string prefix = Exporter + name + "_";
         string signalKey = prefix + "ENDPOINT";
-        string? configured = read(signalKey);
-        if (endpointOverride is not null && configured is not null)
+        // Never silently reroute a signal or its credentials to a different collector.
+        if (!string.IsNullOrEmpty(read(signalKey)))
         {
             throw Invalid(signalKey);
         }
 
-        var signalEndpoint = ReadUri(configured, signalKey);
         var protocol = ReadProtocol(read(prefix + "PROTOCOL"), prefix + "PROTOCOL") ?? common.Protocol;
         string timeoutKey = prefix + "TIMEOUT";
         int timeout = ReadMilliseconds(read(timeoutKey), common.Timeout, minimum: 1, maximum: 5_000, timeoutKey);
         var headers = ReadHeaders(read(prefix + "HEADERS"), prefix + "HEADERS") ?? common.Headers;
-        var endpoint = endpointOverride ?? signalEndpoint ?? common.Endpoint;
-        if (endpoint is null)
+        if (common.Endpoint is not { } endpoint)
         {
             return null;
         }
         if (headers.Count != 0 && endpoint.Scheme != Uri.UriSchemeHttps && !IsLoopback(endpoint))
         {
-            string endpointKey = signalEndpoint is null ? Exporter + "ENDPOINT" : signalKey;
-            throw Invalid(endpointOverride is null ? endpointKey : "--otlp-endpoint");
+            throw Invalid(Exporter + "ENDPOINT");
         }
 
-        var wireEndpoint = protocol switch
-        {
-            TelemetryProtocol.Grpc => AppendPath(endpoint, signal.GrpcMethod()),
-            _ when signalEndpoint is not null => endpoint,
-            _ => AppendPath(endpoint, signal.HttpPath()),
-        };
-        return new TelemetryEndpoint(signal, protocol, wireEndpoint, TimeSpan.FromMilliseconds(timeout), headers);
+        var wireEndpoint = AppendPath(endpoint, protocol == TelemetryProtocol.Grpc ? signal.GrpcMethod() : signal.HttpPath());
+        return export ? new TelemetryEndpoint(signal, protocol, wireEndpoint, TimeSpan.FromMilliseconds(timeout), headers) : null;
     }
 
     private static bool IsLoopback(Uri endpoint) =>
@@ -162,34 +161,37 @@ public sealed class TelemetrySettings
         return profiles.ToFrozenDictionary(StringComparer.Ordinal);
     }
 
-    private static double ReadTraceRatio(Func<string, string?> read)
+    internal readonly record struct TraceSampling(bool ParentBased, double Ratio);
+
+    private static TraceSampling ReadSampling(Func<string, string?> read)
     {
         const string samplerKey = "OTEL_TRACES_SAMPLER";
         const string ratioKey = "OTEL_TRACES_SAMPLER_ARG";
-        string? sampler = read(samplerKey);
+        string? sampler = read(samplerKey)?.Trim().ToLowerInvariant();
         string? ratio = read(ratioKey);
-        if (sampler == "parentbased_always_on")
+        if (sampler is "always_on" or "always_off" or "parentbased_always_on" or "parentbased_always_off")
         {
             if (ratio is not null)
             {
                 throw Invalid(ratioKey);
             }
-            return 1;
+            return new TraceSampling(sampler is "parentbased_always_on" or "parentbased_always_off",
+                sampler is "always_on" or "parentbased_always_on" ? 1 : 0);
         }
-        if (sampler is not (null or "parentbased_traceidratio"))
+        if (sampler is not (null or "" or "parentbased_traceidratio" or "traceidratio"))
         {
             throw Invalid(samplerKey);
         }
         if (ratio is null)
         {
-            return 0.1;
+            return sampler == "traceidratio" ? new TraceSampling(false, 1) : new TraceSampling(true, 0.1);
         }
         if (!double.TryParse(ratio, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out double result) ||
             !(result is >= 0 and <= 1))
         {
             throw Invalid(ratioKey);
         }
-        return result;
+        return new TraceSampling(sampler != "traceidratio", result);
     }
 
     private static bool ReadBoolean(string? value, string setting)

@@ -9,6 +9,7 @@ internal static class TelemetryNames
     internal const string Listener = "ScaleSet.Listener";
     internal const string Http = "System.Net.Http";
     internal const string EventTemplate = "Telemetry operation {operation} finished with {outcome}";
+    internal const string DecisionTemplate = "{operation} for {provider} profile {profile} returned {outcome} ({reason})";
     internal const string CredentialRejectionTemplate =
         "GitHub credential candidate rejected ({Error}, HTTP {StatusCode}, rate limit {RateLimitKind}, retry after {RetryAfter}, reset {Reset}, retries {Retries})";
 
@@ -55,6 +56,9 @@ internal static class TelemetryNames
         "capacity", "rate-limit", "partial", "replay-cutoff", "ambiguous", "durable", "provider", "bootstrap", "duplicate",
         "out-of-order", "terminal", "expired", "unavailable", "drift", "busy", "unknown",
         "no_evidence", "cancellation", "profile_draining", "profile_disabled", "demand_unavailable", "inventory_unavailable",
+        "profile_current", "profile_retired", "effects_unavailable", "inventory_unconfirmed", "binding_unavailable", "launch_precondition",
+        "listener_recovery_required", "listener_poll_failed", "listener_ownership_unavailable", "listener_storage_unavailable",
+        "listener_storage_rejected", "listener_credential_rejected", "listener_stopped",
         "capacity_requested", "headroom_unavailable", "target_met", "invalid_evidence", "template_verified", "template_unavailable",
         "template_version_changed", "template_incompatible", "aws_unavailable", "identity_mismatch", "role_mismatch",
         "external_reclamation_required", "status_qualification_mismatch", "ebs_key_unqualified",

@@ -1,5 +1,9 @@
 using System.Threading.Channels;
 using Knightfall.ScaleSet.Aws.Controller.Runtime;
+using Knightfall.ScaleSet.Aws.Controller.Telemetry;
+using Knightfall.ScaleSet.Aws.Core.Catalog;
+using Knightfall.ScaleSet.Aws.Core.Configuration;
+using Knightfall.ScaleSet.Aws.Core.Planning;
 using Xunit;
 
 namespace Knightfall.ScaleSet.Aws.Core.Tests;
@@ -7,6 +11,42 @@ namespace Knightfall.ScaleSet.Aws.Core.Tests;
 public sealed class ProfileReconciliationTests
 {
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(5);
+
+    [Fact]
+    public void ReadinessExplainsMissingEvidenceAndDistinguishesZeroFromUnknownHeadroom()
+    {
+        var profile = RuntimeConfigurationLoader.Load(ConfigurationFixtures.Runtime(ConfigurationFixtures.Mixed)).Profiles[0];
+        var clock = new TestClock();
+        var now = clock.GetUtcNow();
+        var current = CapacityPlanner.Plan(profile, new DemandSample(now, 2), new InventorySample(now, true, 4, 0, []), clock);
+        var unknown = current with { DemandStatus = ObservationStatus.Unknown, InventoryStatus = ObservationStatus.Unknown, BackendLaunchHeadroom = null };
+
+        Assert.Equal((true, "profile_current"), Assess(current));
+        Assert.Equal((false, "demand_unavailable"), Assess(unknown));
+        Assert.Equal((false, "inventory_unavailable"), Assess(current with { InventoryStatus = ObservationStatus.Stale }));
+        Assert.Equal((false, "headroom_unavailable"), Assess(current with { BackendLaunchHeadroom = null }));
+        Assert.Equal((false, "binding_unavailable"), Assess(current, bound: false));
+        Assert.Equal((false, "cooldown"), Assess(current, coolingDown: true));
+        Assert.Equal((false, "listener_storage_rejected"), Assess(current, failure: "listener_storage_rejected"));
+
+        Assert.Equal((true, "profile_current"), Assess(unknown, CatalogProfileState.Draining));
+        Assert.Equal((false, "binding_unavailable"), Assess(unknown, CatalogProfileState.Draining, bound: false));
+        Assert.Equal((false, "listener_poll_failed"), Assess(unknown, CatalogProfileState.Draining, failure: "listener_poll_failed"));
+        Assert.Equal((true, "profile_current"), Assess(unknown, CatalogProfileState.ClosureHeld, bound: false, coolingDown: true));
+        foreach (var state in new[] { CatalogProfileState.Active, CatalogProfileState.Draining, CatalogProfileState.ClosureHeld })
+        {
+            Assert.Equal((false, "effects_unavailable"), Assess(current, state, exact: false));
+            Assert.Equal((false, "inventory_incomplete"), Assess(current, state, complete: false));
+        }
+
+        static (bool Ready, string Reason) Assess(CapacityPlan plan, CatalogProfileState state = CatalogProfileState.Active,
+            bool bound = true, bool exact = true, bool complete = true, string? failure = null, bool coolingDown = false)
+        {
+            var decision = ControllerProfileReconciler.AssessReadiness(state, bound, plan, exact, complete, failure, coolingDown);
+            Assert.Contains(decision.Reason, TelemetryNames.Reasons.AsEnumerable());
+            return decision;
+        }
+    }
 
     [Fact]
     public async Task AStalledEc2PassDoesNotPreventRepeatedFargatePasses()
@@ -142,6 +182,8 @@ public sealed class ProfileReconciliationTests
     private sealed class TestClock : TimeProvider
     {
         internal Channel<Action> Delays { get; } = Channel.CreateUnbounded<Action>();
+
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch;
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {

@@ -80,7 +80,7 @@ public sealed class RuntimeArtifactTests
         string digest = ConfigurationFixtures.Sha256(bytes);
         var created = 0;
         var error = await Assert.ThrowsAsync<TelemetrySettingsException>(() => RuntimeInput.LoadAsync(
-            RuntimeArtifact.FromS3(S3Uri, Version, digest), null, _ =>
+            RuntimeArtifact.FromS3(S3Uri, Version, digest), _ =>
             {
                 created++;
                 throw new InvalidOperationException();
@@ -98,7 +98,7 @@ public sealed class RuntimeArtifactTests
         string sha256 = ConfigurationFixtures.Sha256(bytes);
         using var wire = new VersionedS3Wire(bytes, Version);
         bool clientCreated = false;
-        var inputs = await RuntimeInput.LoadAsync(RuntimeArtifact.FromS3(S3Uri, Version, sha256), null, region =>
+        var inputs = await RuntimeInput.LoadAsync(RuntimeArtifact.FromS3(S3Uri, Version, sha256), region =>
         {
             Assert.Null(region);
             clientCreated = true;

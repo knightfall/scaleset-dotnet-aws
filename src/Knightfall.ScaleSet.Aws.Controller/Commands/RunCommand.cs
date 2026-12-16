@@ -18,7 +18,7 @@ public static class RunCommand
 {
     private const string Usage = "Use run --config <runtime.json> or --config-s3-uri <s3://bucket/key> " +
         "--config-version-id <version>, followed by --sha256 <hex> --generation <positive-integer> " +
-        "[--health-addr <loopback-ip:port>] [--otlp-endpoint <url>] " +
+        "[--health-addr <loopback-ip:port>] " +
         "[--ec2-event-queue-url <url>] [--ecs-event-queue-url <url>].";
     private static readonly TimeSpan ReadOnlyInterval = TimeSpan.FromSeconds(30);
 
@@ -53,7 +53,7 @@ public static class RunCommand
             IAmazonS3 CreateS3(string? region) => RuntimeArtifactLoader.CreateS3Client(region, endpoint);
 
             var (configuration, settings) = await Task.Run(() => RuntimeInput.LoadAsync(artifact,
-                options.OtlpEndpoint, CreateS3, null, lifetime.Stopping), CancellationToken.None)
+                CreateS3, null, lifetime.Stopping), CancellationToken.None)
                 .WaitAsync(lifetime.ShutdownDeadline);
             lifetime.Stopping.ThrowIfCancellationRequested();
             bool active = configuration.Mode == ControllerMode.Active;
@@ -134,6 +134,7 @@ public static class RunCommand
         ControllerHealthSnapshot starting)
     {
         using var interval = new PeriodicTimer(ReadOnlyInterval);
+        var log = context.Telemetry.CreateRuntimeLog(TimeProvider.System);
         do
         {
             context.Stopping.ThrowIfCancellationRequested();
@@ -141,7 +142,7 @@ public static class RunCommand
             {
                 var report = await DryRunCommand.CreateReportAsync(context.Configuration, artifact, createS3,
                     (configuration, cancellationToken) => ReadOnlyRunnerInventory.ReadAsync(
-                        configuration, context.AwsLoopbackEndpoint, cancellationToken), null, context.Stopping);
+                        configuration, context.AwsLoopbackEndpoint, cancellationToken), null, log, context.Stopping);
                 bool inspectionExpected = context.Configuration.DryRun.InspectAws &&
                     context.Configuration.DryRun.Demand is NoDryRunDemandConfiguration;
                 var profiles = report.Profiles.Select(profile => new ControllerProfileHealth(profile.ProfileId,
@@ -177,7 +178,7 @@ public static class RunCommand
         {
             if (Telemetry is { } pipeline)
             {
-                var log = new ControllerRuntimeLog(pipeline.Logging.CreateLogger(typeof(RunCommand).FullName!), TimeProvider.System);
+                var log = pipeline.CreateRuntimeLog(TimeProvider.System);
                 log.Write(LogLevel.Error, "run", "failed", reason);
             }
         }

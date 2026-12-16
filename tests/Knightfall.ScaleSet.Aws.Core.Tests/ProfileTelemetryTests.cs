@@ -82,6 +82,46 @@ public sealed class ProfileTelemetryTests
     }
 
     [Fact]
+    public void CapacityDecisionSeparatesTargetAndLaunchHeadroomAndRevokesReadinessAfterFailure()
+    {
+        var config = RuntimeConfigurationLoader.Load(ConfigurationFixtures.Runtime(ConfigurationFixtures.Mixed));
+        var profile = config.Profiles[0];
+        var clock = new ManualClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        using var meter = new ProfileTelemetry(config, clock);
+        using var capture = new GaugeCapture();
+        var lease = Lease(config, clock, 1);
+        ConfirmOwnership(meter, lease, clock);
+        var now = clock.GetUtcNow();
+        var demand = new DemandSample(now, 3);
+        var inventory = new InventorySample(now, true, 2, 0, []);
+        var plan = CapacityPlanner.Plan(profile, demand, inventory, clock);
+        var observation = new ProfileTelemetryObservation(plan, now, now.AddMinutes(1), now, now, 0, 0, null, IsReady: true);
+        meter.Observe(lease.Fence, profile.Id, observation);
+        Assert.Equal(2, Assert.Single(capture.Read("capacity.target")).Value);
+        Assert.Equal(2, Assert.Single(capture.Read("capacity.deficit")).Value);
+        Assert.Equal(0, Assert.Single(capture.Read("capacity.available_launch_slots")).Value);
+
+        clock.Advance(TimeSpan.FromSeconds(5));
+        meter.MarkNotReady(Lease(config, clock, 2).Fence, profile.Id);
+        Assert.Equal(1, capture.Read("profile.ready").Single(s => s.Profile == profile.Id).Value);
+        meter.MarkNotReady(lease.Fence, profile.Id);
+        Assert.Equal(0, capture.Read("profile.ready").Single(s => s.Profile == profile.Id).Value);
+        Assert.Equal(5, Assert.Single(capture.Read("reconcile.age")).Value);
+        Assert.Equal(2, Assert.Single(capture.Read("capacity.target")).Value);
+
+        meter.Observe(lease.Fence, profile.Id, observation with
+        {
+            Plan = CapacityPlanner.Plan(profile, demand, inventory with { BackendLaunchHeadroom = null }, clock),
+            ReconciledAt = clock.GetUtcNow(),
+            IsReady = false,
+        });
+        Assert.Empty(capture.Read("capacity.available_launch_slots"));
+        clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Empty(capture.Read("capacity.target"));
+        Assert.Empty(capture.Read("capacity.deficit"));
+    }
+
+    [Fact]
     public void GaugeAuthorityUsesTheClockBoundAndLeaseReserveAndAcceptsNewProofForTheSameLease()
     {
         byte[] bytes = ConfigurationFixtures.Runtime(ConfigurationFixtures.Mixed);

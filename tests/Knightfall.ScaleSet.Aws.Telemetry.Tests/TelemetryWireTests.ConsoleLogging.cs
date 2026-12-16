@@ -16,6 +16,7 @@ using Knightfall.ScaleSet.Aws.Core.Configuration;
 using Knightfall.ScaleSet.Aws.Core.Telemetry;
 using Knightfall.ScaleSet.Aws.GitHub;
 using Microsoft.Extensions.Logging;
+using Serilog.Events;
 using Xunit;
 
 namespace Knightfall.ScaleSet.Aws.Telemetry.Tests;
@@ -68,7 +69,7 @@ public sealed partial class TelemetryWireTests
         Assert.Equal(TimeSpan.Zero, log.GetProperty("Timestamp").GetDateTimeOffset().Offset);
         Assert.Equal("Warning", log.GetProperty("Level").GetString());
         Assert.Equal(TelemetryNames.EventTemplate, log.GetProperty("MessageTemplate").GetString());
-        Assert.Contains("reconcile", log.GetProperty("RenderedMessage").GetString(), StringComparison.Ordinal);
+        Assert.False(log.TryGetProperty("RenderedMessage", out _));
         Assert.Equal(traceId, log.GetProperty("TraceId").GetString());
         Assert.Equal(spanId, log.GetProperty("SpanId").GetString());
         Assert.False(log.TryGetProperty("Exception", out _));
@@ -83,7 +84,8 @@ public sealed partial class TelemetryWireTests
         Assert.Equal(reference, properties.GetProperty("evidence_reference").GetString());
 
         using var unknown = JsonDocument.Parse(lines[1]);
-        Assert.Equal("Controller diagnostic event", unknown.RootElement.GetProperty("RenderedMessage").GetString());
+        Assert.Equal("Controller diagnostic event", unknown.RootElement.GetProperty("MessageTemplate").GetString());
+        Assert.False(unknown.RootElement.TryGetProperty("RenderedMessage", out _));
         Assert.False(unknown.RootElement.TryGetProperty("TraceId", out _));
         Assert.False(unknown.RootElement.TryGetProperty("SpanId", out _));
         Assert.False(unknown.RootElement.TryGetProperty("Exception", out _));
@@ -107,7 +109,9 @@ public sealed partial class TelemetryWireTests
         await using var receiver = await OtlpLoopback.StartAsync(grpc: false, respond: null, token);
         var settings = TelemetrySettings.Load(runtime: configuration, readEnvironment: name => name switch
         {
-            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" => receiver.Url + "/v1/logs",
+            "OTEL_EXPORTER_OTLP_ENDPOINT" => receiver.Url,
+            "OTEL_TRACES_EXPORTER" => "none",
+            "OTEL_METRICS_EXPORTER" => "none",
             "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL" => "http/protobuf",
             _ => null,
         });
@@ -143,14 +147,19 @@ public sealed partial class TelemetryWireTests
         using var console = JsonDocument.Parse(rendered);
         var fields = console.RootElement.GetProperty("Properties");
         var request = Assert.Single(receiver.Requests);
-        var record = new OtlpMessage(request.Payload()).Message(1).Message(2).Message(2);
+        var scope = new OtlpMessage(request.Payload()).Message(1).Message(2);
+        var record = scope.Message(2);
         var attributes = record.StringAttributes(6);
+        Assert.Equal("Knightfall.ScaleSet.Aws.GitHub", scope.Message(1).Text(1));
+        Assert.Equal("Knightfall.ScaleSet.Aws.GitHub", fields.GetProperty("SourceContext").GetString());
+        Assert.Equal(TelemetryNames.EventTemplate, record.Message(5).Text(1));
+        Assert.False(attributes.ContainsKey("SourceContext"));
         Assert.DoesNotContain(Secret, Encoding.UTF8.GetString(request.Payload()), StringComparison.Ordinal);
         Assert.DoesNotContain(connection.SecretArn, Encoding.UTF8.GetString(request.Payload()), StringComparison.Ordinal);
         Assert.DoesNotContain(connection.ScopeUrl, Encoding.UTF8.GetString(request.Payload()), StringComparison.Ordinal);
         foreach (var (key, value) in new KeyValuePair<string, string>[]
         {
-            new("SourceContext", "Knightfall.ScaleSet.Aws.GitHub"), new("operation", "credential-rotate"),
+            new("operation", "credential-rotate"),
             new("outcome", "rejected"), new("reason", "credential_unavailable"),
             new("profile", profile.Id), new("provider", profile.Provider),
         })
@@ -159,7 +168,7 @@ public sealed partial class TelemetryWireTests
             Assert.Equal(value, attributes[key]);
         }
         Assert.Equal(6, fields.EnumerateObject().Count());
-        Assert.Equal(6, attributes.Count);
+        Assert.Equal(5, attributes.Count);
     }
 
     [Fact]
@@ -176,17 +185,21 @@ public sealed partial class TelemetryWireTests
         await using var output = new StringWriter(CultureInfo.InvariantCulture);
         await using var errors = new StringWriter(CultureInfo.InvariantCulture);
         var original = Console.Out;
+        const string endpointKey = "OTEL_EXPORTER_OTLP_ENDPOINT";
+        string? previousEndpoint = Environment.GetEnvironmentVariable(endpointKey);
         try
         {
+            Environment.SetEnvironmentVariable(endpointKey, receiver.Url);
             Console.SetOut(output);
             Assert.Equal(1, await RunCommand.RunAsync(
                 ["run", "--config", path, "--sha256", digest, "--generation", "7", "--health-addr",
-                    $"127.0.0.1:{port}", "--otlp-endpoint", receiver.Url],
+                    $"127.0.0.1:{port}"],
                 TextWriter.Null, errors, _ => Task.FromException(new IOException(Secret)), token));
         }
         finally
         {
             Console.SetOut(original);
+            Environment.SetEnvironmentVariable(endpointKey, previousEndpoint);
         }
 
         Assert.Contains("The controller could not start or continue safely.", errors.ToString(), StringComparison.Ordinal);
@@ -214,14 +227,16 @@ public sealed partial class TelemetryWireTests
         await using var receiver = await OtlpLoopback.StartAsync(grpc: false, respond: null, token);
         var settings = TelemetrySettings.Load(runtime: configuration, readEnvironment: name => name switch
         {
-            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" => receiver.Url + "/v1/logs",
+            "OTEL_EXPORTER_OTLP_ENDPOINT" => receiver.Url,
+            "OTEL_TRACES_EXPORTER" => "none",
+            "OTEL_METRICS_EXPORTER" => "none",
             "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL" => "http/protobuf",
             _ => null,
         });
         var capture = new CapturingConsole();
         await using var pipeline = TelemetryPipeline.Start(settings, TextWriter.Null, capture);
         var clock = new RuntimeLogClock();
-        var runtime = new ControllerRuntimeLog(pipeline.Logging.CreateLogger(Controller), clock);
+        var runtime = pipeline.CreateRuntimeLog(clock);
         using var trace = new Activity("fixture").SetIdFormat(ActivityIdFormat.W3C).Start();
         runtime.Write(LogLevel.Warning, "reconcile", "unavailable", "github_unavailable", first, throttle: true);
         clock.Now = TimeSpan.FromSeconds(29);
@@ -246,6 +261,66 @@ public sealed partial class TelemetryWireTests
             Assert.Equal(trace.SpanId.ToHexString(), Convert.ToHexStringLower(record.Bytes(10)));
             Assert.Equal("github_unavailable", record.StringAttributes(6)["reason"]);
         });
+    }
+
+    [Fact]
+    public async Task DecisionsLogChangesAndRecoveryPerProfileWithBoundedOutageReminders()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var configuration = RuntimeConfigurationLoader.Load(await MixedRuntimeAsync(token));
+        var first = Assert.IsType<TelemetryProfile>(TelemetryProfile.From(configuration.Profiles[0]));
+        var second = Assert.IsType<TelemetryProfile>(TelemetryProfile.From(configuration.Profiles[1]));
+        var settings = TelemetrySettings.Load(runtime: configuration, readEnvironment: _ => null);
+        var capture = new CapturingConsole();
+        await using var pipeline = TelemetryPipeline.Start(settings, TextWriter.Null, capture);
+        var clock = new RuntimeLogClock();
+        var runtime = pipeline.CreateRuntimeLog(clock);
+
+        runtime.WriteDecision("reconcile", "deferred", "effects_unavailable", first);
+        runtime.WriteDecision("reconcile", "deferred", "effects_unavailable", first);
+        runtime.WriteDecision("reconcile", "deferred", "effects_unavailable", second);
+        runtime.WriteDecision("reconcile", "deferred", "listener_poll_failed", first);
+        runtime.WriteDecision("reconcile", "unavailable", "github_unavailable", first);
+        clock.Now = TimeSpan.FromSeconds(29);
+        runtime.WriteDecision("reconcile", "unavailable", "github_unavailable", first);
+        clock.Now = TimeSpan.FromSeconds(30);
+        runtime.WriteDecision("reconcile", "unavailable", "github_unavailable", first);
+        runtime.WriteDecision("reconcile", "success", "profile_current", first);
+        runtime.WriteDecision("reconcile", "unavailable", "github_unavailable", first);
+        runtime.WriteDecision("reconcile", "success", "profile_current", first);
+        clock.Now = TimeSpan.FromMinutes(1);
+        runtime.WriteDecision("reconcile", "success", "profile_current", first);
+        Assert.True(await pipeline.StopAsync().WaitAsync(token));
+
+        string[] expected = ["effects_unavailable", "effects_unavailable", "listener_poll_failed", "github_unavailable",
+            "github_unavailable", "profile_current", "github_unavailable", "profile_current"];
+        Assert.Equal(expected, capture.Events.Select(entry => TelemetryPrivacy.Scalar(entry, "reason")));
+        Assert.Single(capture.Events, entry => TelemetryPrivacy.Scalar(entry, "profile") == second.Id);
+        Assert.Equal(3, capture.Events.Count(entry => entry.Level == LogEventLevel.Warning));
+    }
+
+    [Fact]
+    public async Task DecisionTemplateIncludesOnlyVerifiedProfilesAndApprovedReasons()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var configuration = RuntimeConfigurationLoader.Load(await MixedRuntimeAsync(token));
+        var profile = Assert.IsType<TelemetryProfile>(TelemetryProfile.From(configuration.Profiles[0]));
+        var unconfigured = Assert.IsType<TelemetryProfile>(TelemetryProfile.From(configuration.Profiles[0] with { Id = Secret }));
+        var settings = TelemetrySettings.Load(runtime: configuration, readEnvironment: _ => null);
+        var capture = new CapturingConsole();
+        await using var pipeline = TelemetryPipeline.Start(settings, TextWriter.Null, capture);
+        var runtime = pipeline.CreateRuntimeLog(new RuntimeLogClock());
+
+        runtime.WriteDecision("capacity_plan", "deferred", Secret, profile);
+        runtime.WriteDecision("reconcile", "deferred", "inventory_incomplete", unconfigured);
+        Assert.True(await pipeline.StopAsync().WaitAsync(token));
+        var records = capture.Events.ToArray();
+        Assert.Equal(2, records.Length);
+        Assert.Equal(TelemetryNames.DecisionTemplate, records[0].MessageTemplate.Text);
+        Assert.Equal(profile.Id, TelemetryPrivacy.Scalar(records[0], "profile"));
+        Assert.Equal("other", TelemetryPrivacy.Scalar(records[0], "reason"));
+        Assert.False(records[1].Properties.ContainsKey("profile"));
+        Assert.Equal("Controller diagnostic event", records[1].MessageTemplate.Text);
     }
 
     private static Task<byte[]> MixedRuntimeAsync(CancellationToken token) =>

@@ -8,7 +8,6 @@ using Knightfall.ScaleSet.Aws.Core.Lifecycle;
 using Knightfall.ScaleSet.Aws.DynamoDb;
 using Knightfall.ScaleSet.Aws.Providers.Tests;
 using Knightfall.ScaleSet.Aws.SdkContract.Tests.Aws;
-using Microsoft.Extensions.Logging;
 using Serilog.Core;
 using Serilog.Events;
 using Xunit;
@@ -85,7 +84,7 @@ public sealed class Ec2RunnerBackendTests
         var capture = new LaunchLogSink();
         var settings = TelemetrySettings.Load(runtime: rig.Configuration, readEnvironment: static _ => null);
         await using var telemetry = TelemetryPipeline.Start(settings, TextWriter.Null, capture);
-        var log = new ControllerRuntimeLog(telemetry.Logging.CreateLogger<Ec2RunnerBackend>(), rig.Clock);
+        var log = telemetry.CreateRuntimeLog(rig.Clock);
         var backend = new Ec2RunnerBackend(rig.Configuration, rig.Profile, rig.Catalog.Profile, wire.Inspector, provider,
             rig.Store, rig.Journal, rig.Dispatcher, rig.Clock, Timing, log);
         var allocation = Guid.NewGuid();

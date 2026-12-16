@@ -74,7 +74,9 @@ public sealed partial class TelemetryWireTests
         var record = log.Message(2).Message(2);
         Assert.Equal(span.Bytes(1), record.Bytes(9));
         Assert.Equal(span.Bytes(2), record.Bytes(10));
-        Assert.Contains("smoke", record.Message(5).Text(1), StringComparison.Ordinal);
+        Assert.Equal(TelemetryNames.EventTemplate, record.Message(5).Text(1));
+        Assert.Equal("smoke", record.StringAttributes(6)["operation"]);
+        Assert.DoesNotContain("message_template.text", record.AttributeNames(6));
     }
 
     [Theory]
@@ -174,14 +176,16 @@ public sealed partial class TelemetryWireTests
 
         var selected = TelemetrySettings.Load(readEnvironment: key => key switch
         {
-            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" => receiver.Url + "/my-logs",
+            "OTEL_EXPORTER_OTLP_ENDPOINT" => receiver.Url + "/prefix",
+            "OTEL_TRACES_EXPORTER" => "none",
+            "OTEL_METRICS_EXPORTER" => "none",
             "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL" => "http/protobuf",
             _ => null,
         });
         await using var logs = TelemetryPipeline.Start(selected);
         WriteEvent(logs.Logging.CreateLogger(Controller), "smoke", "success");
         Assert.True(await logs.StopAsync().WaitAsync(cancellationToken));
-        Assert.Equal("/my-logs", Assert.Single(receiver.Requests).Path);
+        Assert.Equal("/prefix/v1/logs", Assert.Single(receiver.Requests).Path);
     }
 
     [Fact]
@@ -331,7 +335,9 @@ public sealed partial class TelemetryWireTests
             _ => accepted ? ReceiverReply.Accepted : ReceiverReply.Rejected, cancellationToken);
         var settings = TelemetrySettings.Load(readEnvironment: key => key switch
         {
-            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" => receiver.Url + "/v1/logs",
+            "OTEL_EXPORTER_OTLP_ENDPOINT" => receiver.Url,
+            "OTEL_TRACES_EXPORTER" => "none",
+            "OTEL_METRICS_EXPORTER" => "none",
             "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL" => grpc ? "grpc" : "http/protobuf",
             _ => null,
         });
@@ -360,7 +366,9 @@ public sealed partial class TelemetryWireTests
             _ => Interlocked.Increment(ref sent) == 1 ? ReceiverReply.StalledBody : ReceiverReply.Accepted, cancellationToken);
         var settings = TelemetrySettings.Load(readEnvironment: key => key switch
         {
-            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" => receiver.Url,
+            "OTEL_EXPORTER_OTLP_ENDPOINT" => receiver.Url,
+            "OTEL_TRACES_EXPORTER" => "none",
+            "OTEL_METRICS_EXPORTER" => "none",
             "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL" => grpc ? "grpc" : "http/protobuf",
             "OTEL_EXPORTER_OTLP_LOGS_TIMEOUT" => "2000",
             _ => null,
@@ -396,7 +404,9 @@ public sealed partial class TelemetryWireTests
             _ => Interlocked.Increment(ref sent) == 1 ? ReceiverReply.StalledBody : ReceiverReply.Accepted, cancellationToken);
         var settings = TelemetrySettings.Load(readEnvironment: key => key switch
         {
-            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" => receiver.Url,
+            "OTEL_EXPORTER_OTLP_ENDPOINT" => receiver.Url,
+            "OTEL_LOGS_EXPORTER" => "none",
+            "OTEL_METRICS_EXPORTER" => "none",
             "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL" => "http/protobuf",
             "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT" => "2000",
             "OTEL_TRACES_SAMPLER" => "parentbased_always_on",
@@ -424,11 +434,33 @@ public sealed partial class TelemetryWireTests
         Assert.InRange(captured, 2, 2_049);
     }
 
-    [Fact]
-    public async Task OfflineCliRoutesTelemetrySmokeWithNoCloudEnvironment()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OfflineCliRoutesTelemetrySmokeWithNoCloudEnvironment(bool defaultGrpc)
     {
         var cancellationToken = TestContext.Current.CancellationToken;
-        await using var receiver = await OtlpLoopback.StartAsync(grpc: false, respond: null, cancellationToken);
+        await using var receiver = await OtlpLoopback.StartAsync(defaultGrpc, respond: null, cancellationToken);
+        var start = ControllerStartInfo();
+        start.Environment["OTEL_EXPORTER_OTLP_ENDPOINT"] = receiver.Url;
+        if (!defaultGrpc)
+        {
+            start.Environment["OTEL_EXPORTER_OTLP_PROTOCOL"] = "http/protobuf";
+            start.Environment["OTEL_DOTNET_EXPERIMENTAL_OTLP_RETRY"] = "disk";
+        }
+        start.ArgumentList.Add("telemetry-smoke");
+        var output = await RunControllerAsync(start, cancellationToken);
+        Assert.Contains("receiver accepted", output, StringComparison.Ordinal);
+        Assert.Equal(3, receiver.Requests.Count);
+        Assert.All(receiver.Requests, request =>
+            Assert.Equal(defaultGrpc ? "application/grpc" : "application/x-protobuf", request.MediaType));
+        Assert.Single(receiver.Requests, request => IsSignal(request, "traces"));
+        Assert.Single(receiver.Requests, request => IsSignal(request, "metrics"));
+        Assert.Single(receiver.Requests, request => IsSignal(request, "logs"));
+    }
+
+    private static ProcessStartInfo ControllerStartInfo()
+    {
         var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
         {
             RedirectStandardOutput = true,
@@ -436,18 +468,17 @@ public sealed partial class TelemetryWireTests
             UseShellExecute = false,
         };
         start.Environment.Clear();
-        start.Environment["OTEL_EXPORTER_OTLP_PROTOCOL"] = "http/protobuf";
-        start.Environment["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://127.0.0.1:1/wrong";
-        start.Environment["OTEL_DOTNET_EXPERIMENTAL_OTLP_RETRY"] = "disk";
         // The test host shares ASP.NET Core assemblies. Exercise the standalone
         // controller with its real runtimeconfig, dependencies, and AppHost output.
         var target = new DirectoryInfo(AppContext.BaseDirectory);
         string controllerAssembly = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../src",
             Controller, "bin", target.Parent!.Name, target.Name, Controller + ".dll"));
         start.ArgumentList.Add(controllerAssembly);
-        start.ArgumentList.Add("telemetry-smoke");
-        start.ArgumentList.Add("--otlp-endpoint");
-        start.ArgumentList.Add(receiver.Url);
+        return start;
+    }
+
+    private static async Task<string> RunControllerAsync(ProcessStartInfo start, CancellationToken cancellationToken)
+    {
         using var process = Assert.IsType<Process>(Process.Start(start));
         var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
         var errors = process.StandardError.ReadToEndAsync(cancellationToken);
@@ -464,8 +495,7 @@ public sealed partial class TelemetryWireTests
         }
         Assert.Equal(string.Empty, await errors);
         Assert.Equal(0, process.ExitCode);
-        Assert.Contains("receiver accepted", await output, StringComparison.Ordinal);
-        Assert.Equal(3, receiver.Requests.Count);
+        return await output;
     }
 
     [Fact]

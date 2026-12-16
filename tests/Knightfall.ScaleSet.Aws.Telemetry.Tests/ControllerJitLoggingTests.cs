@@ -80,7 +80,9 @@ public sealed class ControllerJitLoggingTests
         await using var receiver = await OtlpLoopback.StartAsync(grpc: false, _ => ReceiverReply.StalledBody, cancellationToken);
         var settings = TelemetrySettings.Load(runtime: configuration, readEnvironment: name => name switch
         {
-            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" => receiver.Url + "/v1/logs",
+            "OTEL_EXPORTER_OTLP_ENDPOINT" => receiver.Url,
+            "OTEL_TRACES_EXPORTER" => "none",
+            "OTEL_METRICS_EXPORTER" => "none",
             "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL" => "http/protobuf",
             "OTEL_EXPORTER_OTLP_LOGS_TIMEOUT" => "5000",
             _ => null,

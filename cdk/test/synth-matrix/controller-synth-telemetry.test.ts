@@ -45,13 +45,11 @@ const telemetry = {
       headersSecret: { secretArn: commonSecret, kmsKeyArn: key },
     },
     traces: {
-      endpoint: "http://127.0.0.1:4318/v1/traces",
       protocol: "http/protobuf",
       timeoutMs: 1,
       headersSecret: { secretArn: tracesSecret },
     },
     metrics: {
-      endpoint: "https://metrics.example.invalid/custom",
       timeoutMs: 2500,
       headersSecret: { secretArn: metricsSecret, kmsKeyArn: key },
     },
@@ -146,11 +144,8 @@ for (const mode of ["active", "dry-run"] as const) {
             "https://collector.example.invalid/base/",
           OTEL_EXPORTER_OTLP_PROTOCOL: "grpc",
           OTEL_EXPORTER_OTLP_TIMEOUT: "5000",
-          OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "http://127.0.0.1:4318/v1/traces",
           OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: "http/protobuf",
           OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: "1",
-          OTEL_EXPORTER_OTLP_METRICS_ENDPOINT:
-            "https://metrics.example.invalid/custom",
           OTEL_EXPORTER_OTLP_METRICS_TIMEOUT: "2500",
           OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: "http/protobuf",
           SCALESET_RUNTIME_BUCKET_OWNER: aws.account,
@@ -260,6 +255,8 @@ test("typed telemetry rejects unknown fields, plaintext headers and malformed ho
     [{ metricExportIntervalMs: 999 }, "metricExportIntervalMs"],
     [{ metricExportIntervalMs: 3600001 }, "metricExportIntervalMs"],
     [{ sampler: { type: "parentbased_always_on", ratio: 1 } }, "sampler.ratio"],
+    [{ sampler: { type: "always_off", ratio: 0 } }, "sampler.ratio"],
+    [{ sampler: { type: "unknown" } }, "sampler.type"],
     [
       { sampler: { type: "parentbased_traceidratio", ratio: -0.1 } },
       "sampler.ratio",
@@ -271,20 +268,20 @@ test("typed telemetry rejects unknown fields, plaintext headers and malformed ho
     [
       {
         exporters: {
-          logs: { endpoint: "https://user:synthetic-plaintext@invalid" },
+          common: { endpoint: "https://user:synthetic-plaintext@invalid" },
         },
       },
-      "exporters.logs.endpoint",
+      "exporters.common.endpoint",
     ],
     [
       {
         exporters: {
-          logs: {
+          common: {
             endpoint: "https://example.invalid/?token=synthetic-plaintext",
           },
         },
       },
-      "exporters.logs.endpoint",
+      "exporters.common.endpoint",
     ],
     [
       { exporters: { metrics: { protocol: "http/json" } } },
@@ -359,6 +356,22 @@ test("typed telemetry rejects unknown fields, plaintext headers and malformed ho
   );
 });
 
+test("CDK passes standard sampler choices to the controller", () => {
+  for (const type of ["always_on", "always_off", "parentbased_always_off"]) {
+    assert.deepEqual(
+      resolveControllerTelemetry({ sampler: { type } }, aws).environment,
+      { OTEL_TRACES_SAMPLER: type },
+    );
+  }
+  assert.deepEqual(
+    resolveControllerTelemetry(
+      { sampler: { type: "traceidratio", ratio: 0.5 } },
+      aws,
+    ).environment,
+    { OTEL_TRACES_SAMPLER: "traceidratio", OTEL_TRACES_SAMPLER_ARG: "0.5" },
+  );
+});
+
 test("CDK uses the same literal endpoint paths as the runtime", () => {
   const cases = JSON.parse(
     readFileSync(
@@ -372,7 +385,7 @@ test("CDK uses the same literal endpoint paths as the runtime", () => {
   for (const { endpoint, path } of cases) {
     const input = {
       exporters: {
-        traces: {
+        common: {
           endpoint,
           protocol: "http/protobuf",
           headersSecret: { secretArn: commonSecret },
@@ -382,22 +395,31 @@ test("CDK uses the same literal endpoint paths as the runtime", () => {
     if (path === null) {
       assert.throws(() => resolveControllerTelemetry(input, aws), {
         message:
-          "Invalid controller telemetry setting exporters.traces.endpoint.",
+          "Invalid controller telemetry setting exporters.common.endpoint.",
       });
       continue;
     }
 
     const resolved = resolveControllerTelemetry(input, aws);
-    assert.equal(
-      resolved.environment.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT,
-      endpoint,
-    );
+    assert.equal(resolved.environment.OTEL_EXPORTER_OTLP_ENDPOINT, endpoint);
     assert.equal(new URL(endpoint).pathname, path);
     assert.equal(resolved.headers[0]?.secretArn, commonSecret);
   }
 });
 
-test("credentialed remote OTLP requires TLS for each resolved signal", () => {
+test("only the common OTLP endpoint can select the collector", () => {
+  for (const signal of ["traces", "metrics", "logs"]) {
+    const exporters = {
+      common: { endpoint: "https://collector.example.invalid" },
+      [signal]: { endpoint: "https://other.example.invalid" },
+    };
+    assert.throws(() => resolveControllerTelemetry({ exporters }, aws), {
+      message: `Invalid controller telemetry setting exporters.${signal}.endpoint.`,
+    });
+  }
+});
+
+test("credentialed remote OTLP requires TLS on the shared endpoint", () => {
   const secure = "https://collector.example.invalid";
   const unsecured = "http://collector.example.invalid";
   const secret = { secretArn: commonSecret };
@@ -407,17 +429,17 @@ test("credentialed remote OTLP requires TLS for each resolved signal", () => {
       for (const inherited of [false, true]) {
         const exporters = {
           common: {
-            endpoint: secure,
+            endpoint: unsecured,
             ...(inherited ? { headersSecret: secret } : {}),
           },
           [signal]: {
-            endpoint: unsecured,
             protocol,
             ...(inherited ? {} : { headersSecret: secret }),
           },
         };
         assert.throws(() => resolveControllerTelemetry({ exporters }, aws), {
-          message: `Invalid controller telemetry setting exporters.${signal}.endpoint.`,
+          message:
+            "Invalid controller telemetry setting exporters.common.endpoint.",
         });
       }
     }

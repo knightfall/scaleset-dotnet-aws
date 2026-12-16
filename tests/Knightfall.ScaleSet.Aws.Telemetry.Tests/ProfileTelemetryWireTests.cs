@@ -35,7 +35,9 @@ public sealed class ProfileTelemetryWireTests
         }, token);
         var settings = TelemetrySettings.Load(runtime: config, readEnvironment: key => key switch
         {
-            "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT" => receiver.Url + "/v1/metrics",
+            "OTEL_EXPORTER_OTLP_ENDPOINT" => receiver.Url,
+            "OTEL_TRACES_EXPORTER" => "none",
+            "OTEL_LOGS_EXPORTER" => "none",
             "OTEL_EXPORTER_OTLP_PROTOCOL" => "http/protobuf",
             "OTEL_METRIC_EXPORT_INTERVAL" => "1000",
             _ => null,
@@ -59,12 +61,15 @@ public sealed class ProfileTelemetryWireTests
         Assert.Equal(2, assignments.Count(point => point.Provider == "ec2"));
         Assert.Equal(2, assignments.Count(point => point.Provider == "fargate"));
         Assert.Equal(4, initial.Count(point => point.Name == "profile.ready" && point.Value == 1));
+        Assert.Equal(4, initial.Count(point => point.Name == "capacity.target"));
+        Assert.Equal(4, initial.Count(point => point.Name == "capacity.available_launch_slots" && point.Value > 0));
 
         gauges.EndOwnership(first.Fence);
         var lost = await ReadUntilAsync(incoming.Reader,
             batch => batch.Count(point => point.Name == "profile.ready" && point.Value == 0) == 4, token);
         Assert.DoesNotContain(lost, point => point.Name == "capacity.assigned");
         Assert.DoesNotContain(lost, point => point.Name == "capacity.unknown");
+        Assert.DoesNotContain(lost, point => point.Name is "capacity.target" or "capacity.available_launch_slots");
 
         var successor = first with { OwnerId = "successor", OwnerTaskArn = "successor-task", Epoch = 2 };
         gauges.SetOwnership(successor, proof, TimeSpan.Zero);
@@ -98,7 +103,8 @@ public sealed class ProfileTelemetryWireTests
                 .SelectMany(resource => resource.Messages(2))
                 .Where(scope => scope.Message(1).Text(1) == ProfileTelemetry.MeterName)
                 .SelectMany(scope => scope.Messages(2))
-                .Where(metric => metric.Text(1) is "scaleset.aws.capacity.assigned" or "scaleset.aws.capacity.unknown" or "scaleset.aws.profile.ready")
+                .Where(metric => metric.Text(1) is "scaleset.aws.capacity.assigned" or "scaleset.aws.capacity.unknown" or
+                    "scaleset.aws.profile.ready" or "scaleset.aws.capacity.target" or "scaleset.aws.capacity.available_launch_slots")
                 .SelectMany(metric => metric.Message(5).Messages(1).Select(point =>
                 {
                     var tags = point.StringAttributes(7);
